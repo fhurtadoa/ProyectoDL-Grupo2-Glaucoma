@@ -93,6 +93,33 @@ def validate_decision(spec):
     raise ValueError("Regla de decisión no admitida para este modo.")
 
 
+def validate_evaluation(evaluation, models):
+    if evaluation is None:
+        return
+    by_id = {spec["id"]: spec for spec in models}
+    cohorts = evaluation["cohorts"]
+    for key in ("id", "source"):
+        if len({cohort[key] for cohort in cohorts}) != len(cohorts):
+            raise ValueError(f"La definición de cohortes repite {key}.")
+    for cohort in cohorts:
+        lodo = cohort["lodo"]
+        if lodo["model"] == lodo["baseline"] or any(
+            by_id[lodo[key]]["mode"] != "binary" for key in ("model", "baseline")
+        ):
+            raise ValueError(f"Se requieren dos modelos binarios distintos para {cohort['id']}.")
+        if "internal" in cohort:
+            internal = cohort["internal"]
+            model = by_id[internal["model"]]
+            if (
+                cohort["split"] != "test" or cohort["reference_level"] != "ternary"
+                or model["mode"] != "ternary" or model["decision"].get("binary_threshold") is None
+                or by_id[internal["binary_comparator"]]["mode"] != "binary"
+            ):
+                raise ValueError(f"La prueba interna de {cohort['id']} requiere referencias trinarias y una proyección binaria.")
+    if not all(model in by_id for model in evaluation["local_models"]):
+        raise ValueError("El catálogo exploratorio contiene un modelo desconocido.")
+
+
 def interpret(logits, spec):
     decision = spec["decision"]
     classes = spec["classes"]
@@ -151,6 +178,8 @@ class Engine:
         self.models = {}
         self.catalog = {}
         self.defaults = config["defaults"]
+        self.evaluation = config.get("evaluation")
+        validate_evaluation(self.evaluation, config["models"])
         self.lock = Lock()
         for spec in config["models"]:
             model_id = spec["id"]

@@ -5,54 +5,57 @@ export const labels = {
   advanced: "Avanzado",
 };
 
-const binary = (label) => (label === "normal" ? "normal" : "glaucoma");
+const binaryClasses = ["normal", "glaucoma"];
+const ternaryClasses = ["normal", "early", "advanced"];
+const groupedLabel = (label) => label === "normal" ? "normal" : "glaucoma";
 
-export function compare(result, reference, mode) {
-  if (result?.status !== "ok" || !reference) return null;
-  if (mode === "ternary" && reference.level === "binary") {
-    const projected = result.binary_projection;
-    return projected && {
-      level: "derived",
-      match: projected.label === reference.label,
-      projected,
-    };
-  }
-  const expected = mode === "binary" ? binary(reference.label) : reference.label;
+export function forTask(result, task) {
+  if (result?.status !== "ok") return null;
+  const ternary = result.scores?.some(({ label }) => label === "early" || label === "advanced");
+  if (task === "ternary") return ternary && ternaryClasses.includes(result.prediction) ? result : null;
+  if (!ternary) return binaryClasses.includes(result.prediction) ? result : null;
+  const projected = result.binary_projection;
+  if (task !== "derived" || !binaryClasses.includes(projected?.label)) return null;
   return {
-    level: mode === "binary" && reference.level === "ternary" ? "grouped" : "direct",
-    match: result.prediction === expected,
-    expected,
+    ...result,
+    prediction: projected.label,
+    scores: [
+      { label: "normal", score: 1 - projected.score },
+      { label: "glaucoma", score: projected.score },
+    ],
+    decision_summary: { positive_score: projected.score, threshold: projected.threshold },
   };
 }
 
-export function confusionMatrix(cases, mode) {
-  const classes = mode === "binary" ? ["normal", "glaucoma"] : ["normal", "early", "advanced"];
-  const counts = classes.map(() => classes.map(() => 0));
-  let total = 0;
-  let binaryHealthy = 0;
-  let withoutStage = 0;
-  for (const { result, reference } of cases) {
-    if (result?.status !== "ok" || !reference) continue;
-    if (mode === "ternary" && reference.level === "binary") {
-      if (reference.label !== "normal") {
-        withoutStage++;
-        continue;
-      }
-      binaryHealthy++;
-    }
-    const expected = mode === "binary" ? binary(reference.label) : reference.label;
-    counts[classes.indexOf(expected)][classes.indexOf(result.prediction)]++;
-    total++;
-  }
-  const title = mode === "binary" ? "Clasificación binaria" : "Clasificación trinaria";
-  return { title, classes, counts, total, binaryHealthy, withoutStage };
+export function compare(result, reference, task) {
+  const prediction = forTask(result, task);
+  if (!prediction || !reference) return null;
+  const ternary = task === "ternary";
+  const referenceClasses = reference.level === "ternary" ? ternaryClasses : binaryClasses;
+  if (!referenceClasses.includes(reference.label) || (ternary && reference.level !== "ternary")) return null;
+  const expected = ternary ? reference.label : groupedLabel(reference.label);
+  const projected = task === "derived" ? result.binary_projection : null;
+  return {
+    level: projected ? "derived" : !ternary && reference.level === "ternary" ? "grouped" : "direct",
+    match: prediction.prediction === expected,
+    expected,
+    predicted: prediction.prediction,
+    score: prediction.decision_summary?.positive_score,
+    projected,
+  };
 }
 
-function positiveScore(result) {
-  if (result?.binary_projection?.score != null) return result.binary_projection.score;
-  if (result?.decision_summary?.positive_score != null) return result.decision_summary.positive_score;
-  const item = result?.scores?.find((entry) => entry.label === "glaucoma");
-  return item ? item.score : null;
+export function confusionMatrix(cases, task) {
+  const classes = task === "ternary" ? ternaryClasses : binaryClasses;
+  const counts = classes.map(() => classes.map(() => 0));
+  let total = 0;
+  for (const { result, reference } of cases) {
+    const compared = compare(result, reference, task);
+    if (!compared) continue;
+    counts[classes.indexOf(compared.expected)][classes.indexOf(compared.predicted)]++;
+    total++;
+  }
+  return { classes, counts, total };
 }
 
 function computeAuroc(pairs) {
@@ -69,52 +72,44 @@ function computeAuroc(pairs) {
   return wins / (positives.length * negatives.length);
 }
 
-export function binaryMetrics(cases) {
-  let tp = 0;
-  let fp = 0;
-  let tn = 0;
-  let fn = 0;
+export function binaryMetrics(cases, task) {
+  const { counts: [[tn, fp], [fn, tp]], total: n } = confusionMatrix(cases, task);
   const rocPairs = [];
 
   for (const { result, reference } of cases) {
-    if (result?.status !== "ok" || !reference) continue;
-    const y = binary(reference.label) === "glaucoma" ? 1 : 0;
-    const predLabel = result.binary_projection?.label ?? result.prediction;
-    const pred = predLabel === "glaucoma" ? 1 : 0;
-    if (y === 1 && pred === 1) tp++;
-    else if (y === 0 && pred === 1) fp++;
-    else if (y === 0 && pred === 0) tn++;
-    else fn++;
-    rocPairs.push({ y, score: positiveScore(result) });
+    const compared = compare(result, reference, task);
+    if (compared) rocPairs.push({ y: compared.expected === "glaucoma" ? 1 : 0, score: compared.score });
   }
 
   const pos = tp + fn;
   const neg = tn + fp;
-  const n = pos + neg;
-  if (!n) {
-    return {
-      n: 0, pos: 0, neg: 0, tp: 0, fp: 0, tn: 0, fn: 0,
-      accuracy: null, precision: null, sensitivity: null, specificity: null,
-      fpr: null, fnr: null, f1Macro: null, auroc: null,
-    };
-  }
-  const f1Pos = (2 * tp + fp + fn) ? (2 * tp) / (2 * tp + fp + fn) : 0;
-  const f1Neg = (2 * tn + fp + fn) ? (2 * tn) / (2 * tn + fp + fn) : 0;
   return {
-    n,
-    pos,
-    neg,
-    tp,
-    fp,
-    tn,
-    fn,
-    accuracy: (tp + tn) / n,
+    n, pos, neg,
+    accuracy: n ? (tp + tn) / n : null,
     precision: (tp + fp) ? tp / (tp + fp) : null,
     sensitivity: pos ? tp / pos : null,
     specificity: neg ? tn / neg : null,
     fpr: neg ? fp / neg : null,
     fnr: pos ? fn / pos : null,
-    f1Macro: (f1Pos + f1Neg) / 2,
+    f1Macro: pos && neg ? (tp / (2 * tp + fp + fn) + tn / (2 * tn + fp + fn)) : null,
     auroc: computeAuroc(rocPairs),
+  };
+}
+
+export function ternaryMetrics(cases) {
+  const { counts, total: n } = confusionMatrix(cases, "ternary");
+  const support = counts.map((row) => row.reduce((sum, value) => sum + value, 0));
+  const hits = counts.map((row, index) => row[index]);
+  const f1 = support.every(Boolean)
+    ? hits.map((tp, index) => {
+      const predicted = counts.reduce((sum, row) => sum + row[index], 0);
+      return (2 * tp) / (support[index] + predicted);
+    })
+    : null;
+  return {
+    n,
+    support,
+    accuracy: n ? hits.reduce((sum, value) => sum + value, 0) / n : null,
+    f1Macro: f1 ? f1.reduce((sum, value) => sum + value, 0) / f1.length : null,
   };
 }

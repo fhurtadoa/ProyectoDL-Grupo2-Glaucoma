@@ -19,7 +19,8 @@ def create_app(engine=None, example_catalog=None):
         TRUSTED_HOSTS=["localhost", "127.0.0.1"],
     )
     engine = engine if engine is not None else Engine()
-    examples, example_issues = example_catalog if example_catalog is not None else load_examples()
+    evaluation = getattr(engine, "evaluation", None)
+    examples, example_issues = example_catalog if example_catalog is not None else load_examples(evaluation=evaluation)
 
     @app.after_request
     def local_response(response):
@@ -45,6 +46,7 @@ def create_app(engine=None, example_catalog=None):
         return jsonify(
             models=list(engine.catalog.values()),
             defaults=engine.defaults,
+            evaluation=evaluation,
             device=engine.device.type,
             examples=[entry["public"] for entry in examples.values()],
             example_issues=example_issues,

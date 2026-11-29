@@ -20,11 +20,24 @@ def normalized(value):
     return unicodedata.normalize("NFC", value.strip()).casefold()
 
 
-def load_examples(manifest=DEMO / "examples.json"):
+def load_examples(manifest=DEMO / "examples.json", *, evaluation=None):
     examples, issues = {}, []
     try:
         entries = json.loads(manifest.read_text(encoding="utf-8"))
         counts = Counter(entry["id"] for entry in entries)
+        if evaluation is None:
+            evaluation = json.loads((DEMO / "models.json").read_text(encoding="utf-8"))["evaluation"]
+        cohorts = {cohort["source"]: cohort for cohort in evaluation["cohorts"]}
+        audited = defaultdict(list)
+        audit_path = repository_path("utilidades/dataset_auditado.csv")
+        with audit_path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                audited[row["id"]].append(row)
+        development_groups = {
+            row["grupo"]
+            for rows in audited.values() for row in rows
+            if row["split"] in ("train", "val")
+        }
     except (OSError, TypeError, ValueError, KeyError):
         LOGGER.exception("No se pudo leer el manifiesto de ejemplos.")
         return examples, ["El manifiesto de ejemplos no está disponible."]
@@ -39,7 +52,19 @@ def load_examples(manifest=DEMO / "examples.json"):
             evidence = repository_path(entry["evidence"])
             if entry["label"] not in CLASSES[entry["level"]]:
                 raise ValueError("La etiqueta no corresponde a su nivel.")
-            if evidence not in annotations:
+            cohort = cohorts[entry["source"]]
+            rows = audited[entry["path"]]
+            if len(rows) != 1:
+                raise ValueError("La imagen requiere una coincidencia única en el CSV auditado.")
+            audit = rows[0]
+            level = "ternary" if audit["y3"] else "binary"
+            if (audit["coleccion"], audit["split"], level, audit["clase"]) != (
+                cohort["collection"], cohort["split"], cohort["reference_level"], entry["label"]
+            ) or entry["level"] != level:
+                raise ValueError("La imagen no concuerda con la cohorte, partición y etiqueta auditadas.")
+            if audit["split"] == "test" and (not audit["grupo"] or audit["grupo"] in development_groups):
+                raise ValueError("El grupo de prueba requiere una referencia separada de train y val.")
+            if evidence != audit_path and evidence not in annotations:
                 with evidence.open(encoding="utf-8-sig", newline="") as stream:
                     by_path = defaultdict(list)
                     for row in csv.DictReader(stream):
@@ -48,7 +73,7 @@ def load_examples(manifest=DEMO / "examples.json"):
                         if path_col and label_col:
                             by_path[path_col].append(label_col)
                     annotations[evidence] = by_path
-            if annotations[evidence].get(entry["path"]) != [entry["label"]]:
+            if evidence != audit_path and annotations[evidence].get(entry["path"]) != [entry["label"]]:
                 raise ValueError("La etiqueta del manifiesto no concuerda con su fuente.")
             with path.open("rb") as stream:
                 decode(stream.read(MAX_IMAGE_BYTES + 1))
@@ -58,6 +83,8 @@ def load_examples(manifest=DEMO / "examples.json"):
                     "id": identifier,
                     "name": path.name,
                     "source": entry["source"],
+                    "dataset_id": cohort["id"],
+                    "audit_split": audit["split"],
                     "reference": {"level": entry["level"], "label": entry["label"]},
                 },
             }

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Demo académica local de clasificación de glaucoma en retinografías.">
   <title>Clasificación de glaucoma</title>
+  <link rel="icon" href="/static/favicon.png" type="image/png">
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" type="module"></script>
 </head>
@@ -32,47 +33,71 @@
 
     <div class="workspace">
       <aside class="card controls" aria-labelledby="controls-heading">
-        <h2 id="controls-heading">Configurar análisis</h2>
-        <fieldset class="mode-field">
-          <legend>Modo de clasificación</legend>
-          <div class="mode-switch">
-            <label><input type="radio" name="mode" value="binary" checked><span>Binario</span></label>
-            <label><input type="radio" name="mode" value="ternary"><span>Trinario</span></label>
-          </div>
-        </fieldset>
-        <label class="field-label" for="model">Modelo</label>
-        <select id="model" disabled><option>Cargando modelos…</option></select>
-        <p class="model-status" id="model-status" role="status">Verificando pesos locales…</p>
+        <h2 id="controls-heading">Preparar análisis</h2>
+        <details class="example-options" id="example-options" hidden>
+          <summary id="examples-summary">Elegir dataset</summary>
+          <div id="example-datasets" class="example-datasets" role="group" aria-label="Elegir dataset"></div>
+        </details>
+        <p id="input-feedback" class="fine control-note" role="status"></p>
         <div class="section-divider"></div>
-        <p class="field-label">Imágenes</p>
+        <button type="button" class="button quiet" id="view-local" hidden>Ver archivos locales</button>
         <button type="button" id="dropzone" class="dropzone">
           <span class="upload-icon" aria-hidden="true">+</span>
-          <strong>Elegir o arrastrar</strong>
-          <small>JPEG, PNG o WebP · 18 MiB</small>
+          <strong>Agregar archivos</strong>
+          <small>Arrastra o elige JPEG, PNG o WebP · hasta 18 MiB</small>
         </button>
         <input type="file" id="images" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple hidden>
-        <label class="field-label dataset-label" for="example-dataset">Lote precargado por dataset</label>
-        <select id="example-dataset" disabled><option value="all">Todos los datasets (24)</option></select>
-        <button type="button" class="button secondary" id="load-examples" disabled>Cargar lote de ejemplo</button>
-        <button type="button" class="button primary" id="run" disabled>Ejecutar predicción</button>
+        <div class="section-divider"></div>
+        <fieldset class="mode-field" id="task-choice" hidden>
+          <legend>Tarea de evaluación</legend>
+          <div class="mode-switch">
+            <label><input type="radio" name="mode" value="ternary" checked><span>Trinaria</span></label>
+            <label><input type="radio" name="mode" value="derived"><span>Binaria derivada</span></label>
+          </div>
+        </fieldset>
+        <div id="model-choice" hidden>
+          <label class="field-label" for="model">Modelo exploratorio</label>
+          <select id="model" aria-describedby="model-status" disabled></select>
+        </div>
+        <p class="model-status" id="model-status" role="status">Verificando modelos locales…</p>
+        <label class="compare-choice" id="compare-choice" hidden>
+          <input type="checkbox" id="compare-models"><span id="compare-label"></span>
+        </label>
+        <button type="button" class="button quiet" id="use-baseline" hidden>Usar variante Base</button>
+        <div class="run-actions">
+          <button type="button" class="button primary" id="run" disabled>Ejecutar análisis</button>
+          <button type="button" class="button danger" id="cancel-run" hidden>Cancelar</button>
+        </div>
+        <div id="progress-wrap" class="progress-wrap" hidden>
+          <progress id="progress" value="0" max="1" aria-label="Progreso de la ejecución"></progress>
+          <span class="progress-label" id="progress-label" aria-hidden="true"></span>
+        </div>
+        <p id="run-feedback" class="fine control-note" role="status"></p>
       </aside>
 
       <section class="card image-card" aria-labelledby="viewer-heading">
         <div class="card-heading">
-          <h2 id="viewer-heading">Retinografía</h2>
-          <span class="case-count" id="case-count">Sin imagen</span>
+          <h2 id="viewer-heading" tabindex="-1">Retinografía</h2>
+          <div class="viewer-nav">
+            <button type="button" class="icon-btn" id="prev-case" title="Imagen anterior (←)" aria-label="Imagen anterior" disabled>←</button>
+            <span class="case-count" id="case-count">Sin imagen</span>
+            <button type="button" class="icon-btn" id="next-case" title="Imagen siguiente (→)" aria-label="Imagen siguiente" disabled>→</button>
+            <button type="button" class="icon-btn" id="toggle-zoom" title="Zoom 2×" aria-label="Zoom 2×" aria-pressed="false" disabled>2×</button>
+          </div>
         </div>
         <figure>
-          <div class="image-stage">
+          <div class="image-stage" id="image-stage">
             <div class="viewfinder" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-            <img id="retina" alt="" hidden>
+            <div class="image-viewport" id="image-viewport" role="region" aria-label="Vista de la retinografía" tabindex="0" hidden>
+              <img id="retina" alt="">
+            </div>
             <div class="image-empty" id="image-empty">
               <span class="empty-mark" aria-hidden="true"></span>
               <span>Selecciona una retinografía</span>
             </div>
           </div>
           <figcaption>
-            <strong id="image-name">Sin archivo seleccionado</strong>
+            <strong id="image-name"></strong>
             <span id="image-source"></span>
           </figcaption>
         </figure>
@@ -81,36 +106,50 @@
       <section class="card results" aria-labelledby="result-heading">
         <div class="card-heading">
           <h2 id="result-heading">Resultado</h2>
-          <span class="badge neutral" id="result-status">Pendiente</span>
+          <span class="badge neutral" id="result-status" role="status" hidden></span>
         </div>
-        <div class="results-body" id="results-body" aria-live="polite"></div>
+        <div class="results-body">
+          <div id="result-output"></div>
+          <div id="reference-output"></div>
+          <button type="button" class="button secondary" id="run-one" hidden>Evaluar esta imagen</button>
+        </div>
       </section>
     </div>
 
-    <section class="card batch" aria-labelledby="batch-heading">
+    <section class="card batch" id="batch" aria-labelledby="batch-heading" hidden>
       <div class="batch-head">
         <div>
           <h2 id="batch-heading">Lote de análisis <span class="batch-count" id="batch-count">0 archivos</span></h2>
-          <p id="batch-summary" aria-live="polite">Agrega una imagen o carga el lote de ejemplo.</p>
+          <p id="batch-summary"></p>
         </div>
         <div class="batch-actions">
-          <button type="button" class="button secondary" id="import-csv" disabled>Importar etiquetas CSV</button>
           <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+          <button type="button" class="button secondary" id="export-csv" title="Exportar las predicciones de todo el lote para el modelo seleccionado" hidden>Exportar lote (CSV)</button>
           <button type="button" class="button quiet" id="clear" disabled>Limpiar lote</button>
         </div>
       </div>
-      <details id="csv-help">
-        <summary>Formato de etiquetas CSV</summary>
+      <details id="csv-help" hidden>
+        <summary>Etiquetas CSV para archivos locales</summary>
+        <button type="button" class="button secondary" id="import-csv">Importar CSV</button>
         <p>Usa el ID de la fila para identificar el archivo. También puedes usar <code>archivo</code> en lugar de <code>id</code> si el nombre es único en el lote.</p>
         <pre>id,nivel,etiqueta
 U001,binario,Glaucoma
 U002,trinario,Temprano</pre>
-        <p>Binario admite Sano y Glaucoma. Trinario admite Sano, Temprano y Avanzado. Guarda el archivo en UTF-8 y usa comas.</p>
+        <p>Binario admite Sano y Glaucoma. Trinario admite Sano, Temprano y Avanzado. Usa UTF-8, comas y hasta 128 000 caracteres.</p>
+        <section id="csv-feedback" class="csv-feedback" role="status" hidden></section>
       </details>
-      <section id="csv-feedback" class="csv-feedback" aria-live="polite" hidden></section>
-      <div class="active-model-banner" id="active-model-banner" aria-live="polite"></div>
-      <progress id="progress" value="0" max="1" aria-label="Progreso del lote" hidden></progress>
-      <div class="table-wrap" tabindex="0" aria-label="Resultados del lote">
+      <div class="batch-toolbar" id="batch-toolbar" hidden>
+        <div class="filter-pills" id="filter-pills" role="group" aria-label="Filtrar por resultado" hidden>
+          <button type="button" class="filter-pill" data-filter="all" aria-pressed="true">Todos</button>
+          <button type="button" class="filter-pill" data-filter="match" aria-pressed="false">Coinciden</button>
+          <button type="button" class="filter-pill" data-filter="mismatch" aria-pressed="false">Discrepan</button>
+          <button type="button" class="filter-pill" data-filter="error" aria-pressed="false">Con error</button>
+        </div>
+        <select id="filter-source" class="filter-source" aria-label="Filtrar por origen">
+          <option value="all">Todos los orígenes</option>
+        </select>
+      </div>
+      <div class="table-wrap" role="region" tabindex="0" aria-label="Resultados del lote">
         <table>
           <thead><tr id="batch-header-row"><th scope="col">Imagen</th><th scope="col">Predicción</th><th scope="col">Referencia</th><th scope="col">Comparación</th><th scope="col">Estado</th></tr></thead>
           <tbody id="rows"></tbody>
@@ -118,16 +157,33 @@ U002,trinario,Temprano</pre>
       </div>
     </section>
     <section class="card metrics-section" aria-labelledby="metrics-heading">
-      <div class="metrics-head">
-        <div>
-          <h2 id="metrics-heading">Métricas por dataset</h2>
-          <p id="metrics-subtitle">Desglose en vivo del lote actual (Exactitud, Precisión, Sensibilidad, Especificidad, TFP, TFN, F1 macro y AUROC).</p>
+      <h2 id="metrics-heading">Evaluación del lote</h2>
+      <p id="metrics-empty" class="fine control-note">Las métricas y matrices aparecen al evaluar imágenes con referencia.</p>
+      <div id="live-evaluation" hidden>
+        <section class="confusion global-confusion" id="global-confusion" aria-labelledby="global-confusion-heading" hidden>
+          <h3 id="global-confusion-heading">Matriz de confusión global</h3>
+          <p>Conteos de las cohortes del lote LODO. Filas de referencia y columnas de predicción.</p>
+          <div id="global-matrices" class="matrix-grid"></div>
+        </section>
+        <div class="metrics-head">
+          <h3 id="metrics-task-heading">Métricas por origen</h3>
+          <p id="metrics-subtitle"></p>
+          <details class="metrics-guide">
+            <summary>Cómo leer las métricas</summary>
+            <p>n indica cuántos casos entran al cálculo, con el desglose por clase entre paréntesis. Exactitud es la proporción de aciertos. Precisión mide cuántas predicciones positivas aciertan. Sensibilidad y especificidad miden los aciertos entre positivos y negativos, respectivamente.</p>
+            <p>TFP y TFN son las tasas de falsos positivos y negativos. F1 macro promedia el F1 de las clases y se muestra cuando todas tienen casos de referencia. AUROC mide la separación de clases a distintos umbrales y requiere positivos y negativos. Un guion indica que la medida no se puede calcular.</p>
+          </details>
         </div>
+        <div id="dataset-metrics" class="metrics-panels"></div>
+        <section class="confusion" aria-labelledby="confusion-heading">
+          <h3 id="confusion-heading">Matrices de confusión por dataset</h3>
+          <p>Las filas muestran la referencia y las columnas la predicción.</p>
+          <div id="confusion-matrices"></div>
+        </section>
       </div>
-      <div id="dataset-metrics" class="metrics-panels"></div>
       <details class="metrics-benchmark">
         <summary>Referencia completa del estudio LODO en el artículo (2 056 imágenes · media de 3 semillas)</summary>
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" aria-label="Referencia del estudio LODO" tabindex="0">
           <table class="metrics-table">
             <thead>
               <tr>
@@ -151,11 +207,6 @@ U002,trinario,Temprano</pre>
           </table>
         </div>
       </details>
-    </section>
-    <section class="card confusion" aria-labelledby="confusion-heading">
-      <h2 id="confusion-heading">Matriz de confusión del lote</h2>
-      <p>Filas: etiquetas de referencia. Columnas: predicciones.</p>
-      <div id="confusion-matrices"></div>
     </section>
   </main>
 </body>

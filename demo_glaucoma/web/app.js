@@ -1,21 +1,33 @@
-import { binaryMetrics, compare, confusionMatrix, labels } from "./comparisons.mjs";
+import { binaryMetrics, compare, confusionMatrix, forTask, labels, ternaryMetrics } from "./comparisons.mjs";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll("input[name=mode]")];
 const modelSelect = $("model");
 const retina = $("retina");
+const viewport = $("image-viewport");
 const state = {
   mode: "binary",
-  chosen: {},
-  models: [],
+  catalogReady: false,
+  scope: null,
+  pair: false,
+  baseline: false,
+  localModel: "",
+  models: new Map(),
+  cohorts: new Map(),
   examples: [],
+  exampleCache: new Map(),
+  localRows: [],
   rows: [],
   active: null,
   nextId: 1,
   running: false,
+  processing: null,
   importing: false,
-  starter: false,
   progress: null,
+  filterStatus: "all",
+  filterSource: "all",
+  zoomed: false,
+  abortController: null,
 };
 const MAX_ROWS = 100;
 const percent = new Intl.NumberFormat("es-CO", { style: "percent", maximumFractionDigits: 1 });
@@ -31,96 +43,96 @@ function badge(content, tone = "neutral") {
   return node("span", content, `badge ${tone}`);
 }
 
-function buttonStatus(result) {
+function buttonStatus(result, row) {
+  if (row && state.processing === row) return ["Procesando…", "working"];
+  if (row && !eligibility(row)) return ["Sin modelo", "neutral"];
   switch (result?.status) {
     case "ok": return ["Procesado", "good"];
     case "error": return ["Error", "bad"];
-    case "running": return ["Procesando…", "working"];
     default: return ["Pendiente", "neutral"];
   }
 }
 
-const LODO_FOLD_MAP = {
-  "RIM-ONE DL": "rim",
-  "ACRIMA": "acrima",
-  "EyePACS REAL": "eyepacs",
-  "Moondream Staged · test": "moondream",
-};
+function experiment() {
+  if (state.scope === "local") return "exploratorio";
+  return state.cohorts.get(state.scope)?.internal ? "exp04" : "exp05-lodo";
+}
 
-function autoRouterSpecs() {
-  const readySet = new Set(state.models.filter((m) => m.status === "ready").map((m) => m.id));
-  const specs = [];
-  const allBase = Object.values(LODO_FOLD_MAP).every((slug) => readySet.has(`lodo-sin-${slug}-base`));
-  const allAug = Object.values(LODO_FOLD_MAP).every((slug) => readySet.has(`lodo-sin-${slug}-aumento`));
-  if (allBase && allAug) {
-    specs.push({
-      id: "lodo-auto-compare",
-      mode: "binary",
-      name: "LODO · Comparar Sin aumento vs. Con aumento (auto)",
-      status: "ready",
-      message: "Ejecuta automáticamente ambos modelos LODO (Sin aumento y Con aumento) del fold correspondiente a cada dataset.",
-      isCompare: true,
-    });
+function routesFor(row) {
+  if (state.scope === "local") return state.localModel ? [state.localModel] : [];
+  const cohort = state.cohorts.get(row?.dataset_id ?? state.scope);
+  if (!cohort) return [];
+  if (experiment() === "exp04") {
+    const { model, binary_comparator: comparator } = cohort.internal;
+    return state.pair ? [comparator, model] : [model];
   }
-  for (const [variant, label] of [["aumento", "Aumento de escala"], ["base", "Sin aumento"]]) {
-    const foldIds = Object.values(LODO_FOLD_MAP).map((slug) => `lodo-sin-${slug}-${variant}`);
-    if (foldIds.every((id) => readySet.has(id))) {
-      specs.push({
-        id: `lodo-auto-${variant}`,
-        mode: "binary",
-        name: `LODO · Solo ${label} (auto por dataset)`,
-        status: "ready",
-        message: "Selecciona automáticamente el modelo LODO que excluyó el dataset de cada imagen.",
-        isAuto: true,
-        variant,
-      });
-    }
-  }
-  return specs;
+  const { model, baseline } = cohort.lodo;
+  if (state.baseline) return [baseline];
+  return state.pair ? [baseline, model] : [model];
 }
 
-function allModelsForMode(mode) {
-  const list = state.models.filter((model) => model.mode === mode);
-  return mode === "binary" ? [...autoRouterSpecs(), ...list] : list;
+function ready(modelId) {
+  return state.models.get(modelId)?.status === "ready";
 }
 
-function currentModel() {
-  return allModelsForMode(state.mode).find((model) => model.id === state.chosen[state.mode]);
-}
-
-function resolveModelForRow(model, row, variantOverride = null) {
-  const slug = LODO_FOLD_MAP[row?.source];
-  if (variantOverride) {
-    return `lodo-sin-${slug || "eyepacs"}-${variantOverride}`;
-  }
-  if (!model?.isAuto) return model?.id;
-  return slug ? `lodo-sin-${slug}-${model.variant}` : "exp04-binario-estandar";
-}
-
-function isCompareMode() {
-  return Boolean(currentModel()?.isCompare) && state.mode === "binary";
+function eligibility(row) {
+  const routes = routesFor(row);
+  return routes.length > 0 && routes.every(ready);
 }
 
 function currentResult(row) {
-  return row?.results.get(state.chosen[state.mode]);
+  if (!row) return null;
+  const results = routesFor(row).map((id) => row.results.get(id));
+  if (results.length < 2) return results[0];
+  const [base, candidate] = results;
+  const failed = results.find((item) => item?.status === "error");
+  if (failed) return failed;
+  if (base?.status === "ok" && candidate?.status === "ok") {
+    return { status: "ok", mode: "compare", base, candidate };
+  }
+  return null;
 }
 
-function showModels() {
-  const choices = allModelsForMode(state.mode);
-  const model = currentModel();
-  modelSelect.replaceChildren(...choices.map((choice) => {
-    const suffix = choice.status === "ready" ? "" : " · No disponible";
-    return new Option(choice.name + suffix, choice.id);
-  }));
-  if (model) {
-    modelSelect.value = model.id;
-    modelSelect.title = model.id;
-  } else {
-    modelSelect.add(new Option("Sin modelo configurado", ""));
-    modelSelect.title = "";
+function armTitles() {
+  return experiment() === "exp04"
+    ? ["Entrenado en binario", "Proyección del trinario"]
+    : ["Entrenado sin aumento de escala", "Entrenado con aumento de escala"];
+}
+
+function taskCaption() {
+  return { ternary: "Trinaria", derived: "Binaria derivada", binary: "Binaria" }[state.mode];
+}
+
+function showModelStatus() {
+  if (!state.catalogReady) return;
+  const status = $("model-status");
+  status.classList.remove("error");
+  if (state.scope === "local") {
+    status.textContent = state.localModel
+      ? taskCaption() + " exploratoria · procedencia sin verificar."
+      : "Elige un modelo para explorar archivos de origen desconocido.";
+    return;
   }
-  $("model-status").textContent = model?.message || "No hay modelos para este modo.";
-  $("model-status").classList.toggle("error", model?.status !== "ready");
+  if (!state.scope) {
+    status.textContent = "Elige un dataset para asignar el modelo.";
+    return;
+  }
+  if (state.scope === "lodo") {
+    const unavailable = [...new Set(state.rows.filter((row) => !eligibility(row)).map((row) => row.source))];
+    const note = unavailable.length ? " Sin pesos para este análisis: " + unavailable.join(", ") + "." : "";
+    const training = state.pair ? "con y sin aumento de escala" : "con aumento de escala";
+    status.textContent = "ConvNeXt-Tiny · " + training + ". Cada cohorte usa su fold LODO. Semilla " + state.lodoSeed + "." + note;
+    status.classList.toggle("error", unavailable.length > 0);
+    return;
+  }
+  const internal = experiment() === "exp04";
+  const routes = routesFor();
+  const main = state.models.get(routes.at(-1));
+  const context = internal ? "Exp. 04 · prueba interna" : "Exp. 05 · binaria · semilla " + state.lodoSeed;
+  const missing = routes.filter((id) => !ready(id));
+  status.textContent = context + (main ? " · " + modelCaption(main.id) : "")
+    + (missing.length ? ". Peso no disponible: " + missing.map(modelCaption).join(", ") + "." : "");
+  status.classList.toggle("error", missing.length > 0);
 }
 
 function comparisonText(comparison) {
@@ -136,35 +148,15 @@ const manualOptions = [
 
 function referenceSection(row, result) {
   const section = node("div", "", "reference");
-  section.append(node("p", "Referencia", "field-label"));
-  const ref = row?.reference;
+  const ref = row.reference;
   const line = node("div", "", "reference-line");
-  const comparison = compare(result, ref, state.mode);
-  if (ref) {
-    line.append(node("strong", labels[ref.label]), node("span", ref.level === "binary" ? "Binaria" : "Trinaria", "dim"));
-    if (comparison) line.append(comparisonText(comparison));
-  } else {
-    line.append(node("span", "Sin etiqueta de referencia", "dim"));
-  }
-  section.append(line);
+  const comparison = result?.mode === "compare" ? null : compare(result, ref, state.mode);
 
-  if (ref?.level === "binary" && state.mode === "ternary") {
-    const projection = comparison?.projected;
-    const details = projection
-      ? `Comparación binaria derivada · ${labels[projection.label]} · P(Temprano) + P(Avanzado) = ${percent.format(projection.score)} · umbral ${percent.format(projection.threshold)}.`
-      : "Severidad de referencia no disponible.";
-    section.append(node("p", details, "comparison-note"));
-    if (projection) section.append(node("p", "Severidad de referencia no disponible.", "comparison-note"));
-  } else if (comparison?.level === "grouped") {
-    section.append(node("p", `Referencia agrupada a binario · ${labels[comparison.expected]}.`, "comparison-note"));
-  }
-
-  if (row?.file) {
+  if (row.file) {
     const select = node("select");
     select.id = "manual-label";
     const label = node("label", "Editar referencia", "field-label");
     label.htmlFor = select.id;
-    label.classList.add("edit-label");
     select.add(new Option("Sin etiqueta de referencia", ""));
     for (const [level, name] of [["binary", "Binaria"], ["ternary", "Trinaria"]]) {
       const group = document.createElement("optgroup");
@@ -178,10 +170,29 @@ function referenceSection(row, result) {
     select.addEventListener("change", () => {
       const [level, label] = select.value.split(":");
       row.reference = level ? { level, label } : null;
-      render();
-      $("manual-label").focus();
+      showCase();
+      $("manual-label").focus({ preventScroll: true });
+      showTable();
+      showSummary();
+      showEvaluation();
     });
     section.append(label, select);
+  } else {
+    section.append(node("p", "Referencia", "field-label"));
+    if (ref) line.append(node("strong", labels[ref.label]), node("span", ref.level === "binary" ? "Binaria" : "Trinaria", "dim"));
+    else line.append(node("span", "Sin etiqueta de referencia", "dim"));
+  }
+
+  if (comparison) line.append(comparisonText(comparison));
+  if (line.childElementCount) section.append(line);
+  if (comparison?.level === "derived") {
+    const { projected } = comparison;
+    const detail = `Comparación binaria derivada · ${labels[projected.label]} · P(Temprano) + P(Avanzado) = ${percent.format(projected.score)} · umbral ${percent.format(projected.threshold)}.`;
+    section.append(node("p", detail, "comparison-note"));
+  } else if (comparison?.level === "grouped") {
+    section.append(node("p", `Referencia agrupada a binario · ${labels[comparison.expected]}.`, "comparison-note"));
+  } else if (ref?.level === "binary" && state.mode === "ternary") {
+    section.append(node("p", "La evaluación por estadio requiere una referencia trinaria.", "comparison-note"));
   }
   return section;
 }
@@ -193,11 +204,12 @@ function renderArmCard(title, res, ref, extraClass = "") {
   const comp = compare(res, ref, state.mode);
   if (comp) head.append(comparisonText(comp));
   const predRow = node("div", "", "arm-pred");
-  predRow.append(node("strong", labels[res.prediction]));
-  const tau = res.decision_summary?.threshold;
+  const displayed = forTask(res, state.mode);
+  predRow.append(node("strong", labels[displayed?.prediction] || "—"));
+  const tau = displayed?.decision_summary?.threshold;
   if (tau != null) predRow.append(node("span", `τ = ${percent.format(tau)}`, "dim"));
   const scores = node("div", "", "scores");
-  for (const item of res.scores) {
+  for (const item of displayed?.scores || []) {
     const line = node("div", "", "score");
     const meter = node("meter");
     meter.min = 0;
@@ -211,41 +223,17 @@ function renderArmCard(title, res, ref, extraClass = "") {
   return card;
 }
 
-function foldCaption(modelId) {
-  const m = state.models.find((item) => item.id === modelId);
+function modelCaption(modelId) {
+  const m = state.models.get(modelId);
   if (!m) return modelId || "";
   return m.name.replace("ConvNeXt-Tiny · ", "");
 }
 
-function showActiveModelBanner() {
-  const banner = $("active-model-banner");
-  if (!banner) return;
-  const model = currentModel();
-  if (!model) {
-    banner.hidden = true;
-    return;
-  }
-  banner.hidden = false;
-  const uniqueSources = [...new Set(state.rows.map((r) => (r.file ? "Archivo local" : r.source)))];
-  let detail = "";
-  if (model.isCompare || model.isAuto) {
-    if (uniqueSources.length === 1) {
-      const only = uniqueSources[0];
-      const baseId = resolveModelForRow(model, { source: only, file: only === "Archivo local" ? true : null }, model.isCompare ? "base" : null);
-      const cleanFold = foldCaption(baseId).replace(" (Sin aumento)", "").replace(" (Aumento escala)", "");
-      detail = `${cleanFold} · ${model.isCompare ? "compara Sin aumento vs. Con aumento de escala" : model.name}`;
-    } else {
-      detail = `ConvNeXt-Tiny · LODO automático por dataset (${model.isCompare ? "Sin aumento vs. Con aumento en cada cohorte ciega" : model.name})`;
-    }
-  } else {
-    const dec = model.decision || {};
-    const tau = dec.threshold ?? dec.binary_threshold;
-    detail = `${model.name}${tau != null ? ` · umbral τ = ${percent.format(tau)}` : ""}`;
-  }
-  banner.replaceChildren(
-    badge("Modelo clasificando", "working"),
-    node("strong", detail),
-  );
+function setZoom(enabled) {
+  state.zoomed = enabled && !viewport.hidden;
+  $("image-stage").classList.toggle("zoomed", state.zoomed);
+  $("toggle-zoom").setAttribute("aria-pressed", String(state.zoomed));
+  if (state.zoomed) viewport.scrollTo(viewport.clientWidth / 2, viewport.clientHeight / 2);
 }
 
 function showCase() {
@@ -253,47 +241,56 @@ function showCase() {
   const row = state.rows[index];
   const result = currentResult(row);
   $("case-count").textContent = row ? `Imagen ${index + 1} de ${state.rows.length}` : "Sin imagen";
-  $("image-name").textContent = row?.name || "Sin archivo seleccionado";
+  $("image-name").textContent = row?.name || "";
   $("image-source").textContent = row?.source || "";
   const empty = $("image-empty");
   if (!row) {
     retina.removeAttribute("src");
-    retina.hidden = true;
+    viewport.hidden = true;
+    setZoom(false);
     empty.hidden = false;
-    empty.lastElementChild.textContent = "Selecciona una retinografía";
+    empty.lastElementChild.textContent = "Agrega una imagen o elige ejemplos";
   } else if (retina.getAttribute("src") !== row.url) {
     retina.alt = `Retinografía ${row.name}`;
-    retina.hidden = true;
+    viewport.hidden = true;
+    setZoom(false);
     empty.hidden = false;
     empty.lastElementChild.textContent = "Cargando vista previa…";
     retina.src = row.url;
   }
 
-  const [status, tone] = buttonStatus(result);
+  const [status, tone] = buttonStatus(result, row);
   $("result-status").textContent = status;
   $("result-status").className = `badge ${tone}`;
-  const output = $("results-body");
+  $("result-status").hidden = !row;
+  const output = $("result-output");
   output.replaceChildren();
-  const activeModel = currentModel();
+  const displayed = forTask(result, state.mode);
+  if (row && state.scope === "lodo") {
+    output.append(node("p", modelCaption(routesFor(row).at(-1)), "model-context"));
+  }
   if (result?.status === "ok" && result.mode === "compare") {
-    const cleanFold = foldCaption(result.aug.model_id).replace(" (Aumento escala)", "");
-    output.append(node("p", `Clasificado con: ConvNeXt-Tiny · ${cleanFold}`, "active-model-pill"));
     const wrap = node("div", "", "compare-arms");
+    const [baseTitle, candidateTitle] = armTitles();
     wrap.append(
-      renderArmCard("Sin aumento (Base)", result.base, row.reference, "arm-base"),
-      renderArmCard("Con aumento de escala", result.aug, row.reference, "arm-aug"),
+      renderArmCard(baseTitle, result.base, row.reference, "arm-base"),
+      renderArmCard(candidateTitle, result.candidate, row.reference, "arm-aug"),
     );
     output.append(wrap);
-    if (result.base.prediction !== result.aug.prediction) {
-      output.append(node("p", `El aumento cambió la predicción: ${labels[result.base.prediction]} → ${labels[result.aug.prediction]}`, "flip-note"));
+    const base = forTask(result.base, state.mode);
+    const candidate = forTask(result.candidate, state.mode);
+    if (base && candidate && base.prediction !== candidate.prediction) {
+      output.append(node("p", `Las predicciones discrepan: ${labels[base.prediction]} y ${labels[candidate.prediction]}.`, "flip-note"));
     }
-  } else if (result?.status === "ok") {
-    const usedId = result.routed_model_id || result.model_id;
-    output.append(node("p", `Clasificado con: ${foldCaption(usedId)}`, "active-model-pill"));
+  } else if (displayed) {
     const prediction = node("div", "", "prediction");
-    prediction.append(node("p", "Clase predicha", "field-label"), node("strong", labels[result.prediction]));
+    const predHead = node("div", "", "pred-head");
+    predHead.append(node("p", "Clase predicha", "field-label"));
+    const tau = displayed.decision_summary?.threshold;
+    if (tau != null) predHead.append(node("span", `τ = ${percent.format(tau)}`, "pred-tau"));
+    prediction.append(predHead, node("strong", labels[displayed.prediction]));
     const scores = node("div", "", "scores");
-    for (const item of result.scores) {
+    for (const item of displayed.scores) {
       const line = node("div", "", "score");
       const meter = node("meter");
       meter.min = 0;
@@ -305,32 +302,78 @@ function showCase() {
     }
     output.append(prediction, scores);
   } else {
-    if (activeModel && row) {
-      const targetId = resolveModelForRow(activeModel, row, activeModel.isCompare ? "base" : null);
-      const previewLabel = activeModel.isCompare
-        ? foldCaption(targetId).replace(" (Sin aumento)", " (Base vs. Con aumento)")
-        : activeModel.isAuto ? foldCaption(targetId) : activeModel.name;
-      output.append(node("p", `Modelo asignado: ${previewLabel}`, "active-model-pill"));
-    }
-    const message = result?.message || (result?.status === "running" ? "Procesando esta imagen…" :
-      !row ? "Agrega una imagen para comenzar." :
-      activeModel?.status === "ready" ? "Ejecuta la predicción para ver las puntuaciones." : "Modelo no disponible.");
-    output.append(node("p", message, result?.status === "error" ? "waiting row-error" : "waiting"));
+    const message = result?.message || (!row ? "Aquí verás la predicción y su referencia." : "");
+    if (message) output.append(node("p", message, result ? "waiting row-error" : "waiting"));
   }
-  output.append(referenceSection(row, result?.mode === "compare" ? result.aug : result));
+  showReference(row);
 }
 
-function openCase(id) {
+function showReference(row) {
+  const container = $("reference-output");
+  if (row) container.replaceChildren(referenceSection(row, currentResult(row)));
+  else container.replaceChildren();
+}
+
+function openCase(id, focusViewer = false) {
   state.active = id;
   showCase();
+  showControls();
   for (const row of $("rows").rows) {
     const selected = row.dataset.id === id;
     row.classList.toggle("active", selected);
     row.querySelector("button")?.setAttribute("aria-pressed", String(selected));
   }
-  const viewer = $("viewer-heading");
-  const top = viewer.getBoundingClientRect().top;
-  if (top < 0 || top >= window.innerHeight) viewer.scrollIntoView({ block: "start" });
+  if (focusViewer) {
+    $("viewer-heading").focus();
+    $("viewer-heading").scrollIntoView({ block: "nearest" });
+  }
+}
+
+function removeRow(id) {
+  if (state.running || state.importing) return;
+  const idx = state.rows.findIndex((r) => r.id === id);
+  if (idx === -1) return;
+  const [removed] = state.rows.splice(idx, 1);
+  if (removed?.file) URL.revokeObjectURL(removed.url);
+  if (state.active === id) {
+    const next = state.rows[idx] || state.rows[idx - 1] || null;
+    state.active = next?.id || null;
+  }
+  if (!state.rows.length) {
+    state.progress = null;
+    $("input-feedback").textContent = "";
+    $("run-feedback").textContent = "";
+  }
+  if (!state.rows.some((row) => row.file)) {
+    $("csv-help").open = false;
+    showFeedback();
+  }
+  render();
+}
+
+function sourceCounts(rows) {
+  const counts = new Map();
+  for (const { source } of rows) counts.set(source, (counts.get(source) || 0) + 1);
+  return counts;
+}
+
+function rowMatchesFilter(row, compareMode) {
+  if (state.filterSource !== "all" && row.source !== state.filterSource) return false;
+  if (state.filterStatus === "all") return true;
+  const result = currentResult(row);
+  if (state.filterStatus === "error") return result?.status === "error";
+  if (result?.status !== "ok") return false;
+  const ref = row.reference;
+  if (compareMode && result.mode === "compare") {
+    const cBase = compare(result.base, ref, state.mode);
+    const cAug = compare(result.candidate, ref, state.mode);
+    if (!cBase || !cAug) return false;
+    const bothMatch = cBase.match && cAug.match;
+    return state.filterStatus === "match" ? bothMatch : !bothMatch;
+  }
+  const comp = compare(result, ref, state.mode);
+  if (!comp) return false;
+  return state.filterStatus === "match" ? comp.match : !comp.match;
 }
 
 function tableRow(row, compareMode) {
@@ -350,36 +393,39 @@ function tableRow(row, compareMode) {
   thumb.addEventListener("error", () => thumb.replaceWith(node("span", "", "thumb")), { once: true });
   thumb.src = row.url;
   const filename = node("span");
-  filename.append(node("span", row.name, "row-name"), node("span", row.file ? row.id : row.source, "row-id"));
+  filename.append(node("span", row.name, "row-name"), node("span", row.file ? `${row.id} · Archivo local` : row.source, "row-id"));
   button.append(thumb, filename);
-  button.addEventListener("click", () => openCase(row.id));
+  button.addEventListener("click", () => openCase(row.id, true));
   imageCell.append(button);
 
   const refCell = node("td");
   refCell.append(node("span", ref ? labels[ref.label] : "Sin etiqueta de referencia", ref ? "" : "dim"));
   if (ref) {
-    const refLevel = ref.level === "ternary" ? "Trinaria" :
-      state.mode === "ternary" ? "Binaria · severidad no disponible" : "Binaria";
+    const refLevel = ref.level === "ternary" ? "Trinaria" : "Binaria";
     refCell.append(node("span", refLevel, "row-id"));
   }
 
   const statusCell = node("td");
-  statusCell.append(badge(...buttonStatus(result)));
-  const activeModel = currentModel();
-  if (result?.status === "ok" && (activeModel?.isCompare || activeModel?.isAuto)) {
-    const usedId = result.mode === "compare" ? result.aug.model_id : (result.routed_model_id || result.model_id);
-    const foldTag = foldCaption(usedId).replace(" (Aumento escala)", "").replace(" (Sin aumento)", "");
-    statusCell.append(node("span", foldTag, "row-id"));
-  }
-  if (result?.message) statusCell.append(node("span", result.message, "row-error"));
+  const statusWrap = node("div", "", "row-status-wrap");
+  const statusStack = node("div");
+  statusStack.append(badge(...buttonStatus(result, row)));
+  if (result?.message && state.processing !== row) statusStack.append(node("span", result.message, "row-error"));
+  const removeBtn = node("button", "×", "row-remove");
+  removeBtn.type = "button";
+  removeBtn.title = `Quitar ${row.name}`;
+  removeBtn.setAttribute("aria-label", `Quitar ${row.name} del lote`);
+  removeBtn.disabled = state.running || state.importing;
+  removeBtn.addEventListener("click", () => removeRow(row.id));
+  statusWrap.append(statusStack, removeBtn);
+  statusCell.append(statusWrap);
 
   if (compareMode) {
     const baseRes = result?.status === "ok" ? result.base : null;
-    const augRes = result?.status === "ok" ? result.aug : null;
+    const augRes = result?.status === "ok" ? result.candidate : null;
     const baseCell = node("td");
     if (baseRes) {
       const box = node("div", "", "cell-stack");
-      box.append(node("span", labels[baseRes.prediction]));
+      box.append(node("span", labels[forTask(baseRes, state.mode)?.prediction] || "—"));
       const cBase = compare(baseRes, ref, state.mode);
       if (cBase) box.append(comparisonText(cBase));
       baseCell.append(box);
@@ -389,7 +435,7 @@ function tableRow(row, compareMode) {
     const augCell = node("td");
     if (augRes) {
       const box = node("div", "", "cell-stack");
-      box.append(node("span", labels[augRes.prediction]));
+      box.append(node("span", labels[forTask(augRes, state.mode)?.prediction] || "—"));
       const cAug = compare(augRes, ref, state.mode);
       if (cAug) box.append(comparisonText(cAug));
       augCell.append(box);
@@ -399,7 +445,7 @@ function tableRow(row, compareMode) {
     tr.append(imageCell, baseCell, augCell, refCell, statusCell);
   } else {
     const comparison = compare(result, ref, state.mode);
-    const predCell = node("td", result?.prediction ? labels[result.prediction] : "—");
+    const predCell = node("td", labels[forTask(result, state.mode)?.prediction] || "—");
     const compCell = node("td", comparison ? "" : "—");
     if (comparison) {
       compCell.append(comparisonText(comparison));
@@ -411,10 +457,42 @@ function tableRow(row, compareMode) {
   return tr;
 }
 
+function syncSourceFilter() {
+  const select = $("filter-source");
+  const counts = sourceCounts(state.rows);
+  const options = [new Option("Todos los orígenes", "all")];
+  for (const [src, cnt] of counts) options.push(new Option(`${src} (${cnt})`, src));
+  const prev = state.filterSource;
+  select.replaceChildren(...options);
+  if (prev !== "all" && counts.has(prev)) {
+    select.value = prev;
+  } else {
+    state.filterSource = "all";
+    select.value = "all";
+  }
+  select.hidden = counts.size <= 1;
+}
+
+function showFilters() {
+  const paired = state.pair;
+  const hasResults = state.rows.some((row) => ["ok", "error"].includes(currentResult(row)?.status));
+  const pills = $("filter-pills");
+  pills.querySelector('[data-filter="match"]').textContent = paired ? "Coinciden ambos" : "Coinciden";
+  pills.querySelector('[data-filter="mismatch"]').textContent = paired ? "Discrepa algún modelo" : "Discrepan";
+  pills.hidden = !hasResults && state.filterStatus === "all";
+  $("batch-toolbar").hidden = pills.hidden && $("filter-source").hidden;
+  for (const pill of pills.children) {
+    pill.setAttribute("aria-pressed", String(pill.dataset.filter === state.filterStatus));
+  }
+}
+
 function showTable() {
-  const compareMode = isCompareMode();
+  const active = document.activeElement;
+  const focusedRow = active.closest("tr")?.dataset.id;
+  const focusedAction = active.classList.contains("row-remove") ? ".row-remove" : ".row-image";
+  const compareMode = state.pair;
   const headers = compareMode
-    ? ["Imagen", "Sin aumento (Base)", "Con aumento", "Referencia", "Estado"]
+    ? ["Imagen", ...armTitles(), "Referencia", "Estado"]
     : ["Imagen", "Predicción", "Referencia", "Comparación", "Estado"];
   const headerRow = $("batch-header-row");
   if (headerRow) {
@@ -424,70 +502,62 @@ function showTable() {
       return th;
     }));
   }
-  const focused = document.activeElement?.closest("tr")?.dataset.id;
   const rows = $("rows");
-  if (state.rows.length) {
-    rows.replaceChildren(...state.rows.map((row) => tableRow(row, compareMode)));
-    if (focused) [...rows.rows].find((row) => row.dataset.id === focused)?.querySelector("button").focus({ preventScroll: true });
+  const visible = state.rows.filter((row) => rowMatchesFilter(row, compareMode));
+  if (visible.length) {
+    rows.replaceChildren(...visible.map((row) => tableRow(row, compareMode)));
   } else {
     const row = node("tr");
-    const cell = node("td", "El lote está vacío.", "table-empty");
+    const msg = state.rows.length ? "Ningún caso coincide con el filtro seleccionado." : "El lote está vacío.";
+    const cell = node("td", msg, "table-empty");
     cell.colSpan = 5;
     row.append(cell);
     rows.replaceChildren(row);
+  }
+  showFilters();
+  if (focusedRow) {
+    const replacement = [...rows.rows].find((row) => row.dataset.id === focusedRow)?.querySelector(focusedAction);
+    const fallback = rows.querySelector(".row-image") || $("filter-pills").querySelector('[aria-pressed="true"]');
+    (replacement && !replacement.disabled ? replacement : state.rows.length ? fallback : $("dropzone"))
+      ?.focus({ preventScroll: true });
+  }
+}
+
+function updateRowInTable(row) {
+  const rows = $("rows");
+  const existing = [...rows.rows].find((tr) => tr.dataset.id === row.id);
+  const compareMode = state.pair;
+  if (existing && rowMatchesFilter(row, compareMode) && !existing.contains(document.activeElement)) {
+    existing.replaceWith(tableRow(row, compareMode));
+    showFilters();
+  } else if (existing || rowMatchesFilter(row, compareMode)) {
+    showTable();
+  } else {
+    showFilters();
   }
 }
 
 function showSummary() {
   const total = state.rows.length;
-  const compareMode = isCompareMode();
-  let done = 0;
-  let failures = 0;
-  let comparable = 0;
-  let matches = 0;
-  let baseMatches = 0;
-  let augMatches = 0;
-  let derived = 0;
-  let derivedMatches = 0;
-  for (const row of state.rows) {
-    const result = currentResult(row);
-    if (result?.status === "error") failures++;
-    if (result?.status === "ok") done++;
-    if (compareMode && result?.status === "ok" && result.mode === "compare") {
-      const cBase = compare(result.base, row.reference, state.mode);
-      const cAug = compare(result.aug, row.reference, state.mode);
-      if (cBase && cAug) {
-        comparable++;
-        if (cBase.match) baseMatches++;
-        if (cAug.match) augMatches++;
-      }
-      continue;
-    }
-    const comparison = compare(result, row.reference, state.mode);
-    if (!comparison) continue;
-    if (comparison.level === "derived") {
-      derived++;
-      if (comparison.match) derivedMatches++;
-    } else {
-      comparable++;
-      if (comparison.match) matches++;
-    }
-  }
-  $("batch-count").textContent = `${total} ${total === 1 ? "archivo" : "archivos"}`;
-  const parts = [`${done + failures}/${total} revisados`, `${done} con predicción`, `${failures} con error`];
-  if (compareMode && comparable) {
-    parts.push(`Sin aumento: ${baseMatches}/${comparable}`, `Con aumento: ${augMatches}/${comparable}`);
-  } else {
-    if (comparable) parts.push(`${matches}/${comparable} coincidencias`);
-    if (derived) parts.push(`${derivedMatches}/${derived} coincidencias binarias derivadas`);
-    if (done && done - comparable - derived) parts.push(`${done - comparable - derived} sin comparación`);
-  }
-  $("batch-summary").textContent = total ? parts.join(" · ") : "Agrega una imagen o carga el lote de ejemplo.";
-  const bar = $("progress");
-  bar.hidden = !state.running || !state.progress;
+  const available = state.rows.filter(eligibility);
+  const results = available.map(currentResult);
+  const done = results.filter((result) => result?.status === "ok").length;
+  const failures = results.filter((result) => result?.status === "error").length;
+  const pending = available.length - done - failures;
+  const unavailable = total - available.length;
+  $("batch-count").textContent = total + (total === 1 ? " archivo" : " archivos");
+  $("batch-summary").textContent = [
+    done ? done + " con predicción" : "",
+    pending ? pending + " pendientes" : "",
+    failures ? failures + " con error" : "",
+    unavailable ? unavailable + " sin modelo asignado o disponible" : "",
+  ].filter(Boolean).join(" · ");
+  $("progress-wrap").hidden = !state.running || !state.progress;
   if (state.progress) {
-    bar.max = state.progress.total;
-    bar.value = state.progress.done;
+    const { done, total } = state.progress;
+    $("progress").max = total;
+    $("progress").value = done;
+    $("progress-label").textContent = done + " / " + total;
   }
 }
 
@@ -496,16 +566,21 @@ const pct1 = new Intl.NumberFormat("es-CO", { style: "percent", maximumFractionD
 const fmtDec = (v) => (v == null || Number.isNaN(v) ? "—" : dec3.format(v));
 const fmtPct = (v) => (v == null || Number.isNaN(v) ? "—" : pct1.format(v));
 
-function buildMetricsPanel(title, badgeLabel, groups, baselineBySource = null) {
+function buildMetricsPanel(title, groups, baselineBySource = null) {
   const panel = node("div", "", "metrics-panel");
-  const heading = node("h3", "", "metrics-panel-title");
-  heading.append(node("span", title), badge(badgeLabel, "working"));
-  panel.append(heading);
+  if (title) panel.append(node("h4", title, "metrics-panel-title"));
 
   const wrap = node("div", "", "table-wrap");
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", title || "Métricas por origen");
   const table = node("table", "", "metrics-table");
   const thead = table.createTHead().insertRow();
-  for (const col of ["Dataset", "n (+/−)", "Exact.", "Prec.", "Sens.", "Espec.", "TFP", "TFN", "F1", "AUROC"]) {
+  const ternary = state.mode === "ternary";
+  const columns = ternary
+    ? ["Dataset", "n (Sano/Temprano/Avanzado)", "Exactitud", "F1 macro"]
+    : ["Dataset", "n (+/−)", "Exact.", "Prec.", "Sens.", "Espec.", "TFP", "TFN", "F1 macro", "AUROC"];
+  for (const col of columns) {
     const th = node("th", col);
     th.scope = "col";
     thead.append(th);
@@ -515,17 +590,20 @@ function buildMetricsPanel(title, badgeLabel, groups, baselineBySource = null) {
     const m = group.metrics;
     const base = baselineBySource?.get(group.name);
     const tr = tbody.insertRow();
-    if (group.isGlobal) tr.className = "global-row";
+    const datasetCell = node("td", group.name);
+    const modelId = group.cases[0].result.model_id;
+    const modelName = (state.models.get(modelId)?.name || modelId)
+      .replace(" (Aumento escala)", " · Con aumento de escala")
+      .replace(" (Sin aumento)", " · Sin aumento de escala");
+    datasetCell.append(node("span", modelName, "metrics-model"));
+    const support = ternary ? m.support.join("/") : `${m.pos}/${m.neg}`;
     tr.append(
-      node("td", group.name),
-      node("td", m.n ? `${m.n} (${m.pos}/${m.neg})` : "0"),
+      datasetCell,
+      node("td", `${m.n} (${support})`),
       node("td", fmtPct(m.accuracy)),
-      node("td", fmtPct(m.precision)),
-      node("td", fmtPct(m.sensitivity)),
-      node("td", fmtPct(m.specificity)),
-      node("td", fmtPct(m.fpr)),
-      node("td", fmtPct(m.fnr)),
     );
+    if (!ternary) tr.append(...[m.precision, m.sensitivity, m.specificity, m.fpr, m.fnr]
+      .map((value) => node("td", fmtPct(value))));
     const f1Cell = node("td");
     f1Cell.append(document.createTextNode(fmtDec(m.f1Macro)));
     if (base && m.f1Macro != null && base.f1Macro != null) {
@@ -542,72 +620,44 @@ function buildMetricsPanel(title, badgeLabel, groups, baselineBySource = null) {
         aucCell.append(node("span", `${dauc > 0 ? "+" : ""}${dauc.toFixed(1)}`, `delta-chip ${dauc > 0 ? "delta-up" : "delta-down"}`));
       }
     }
-    tr.append(f1Cell, aucCell);
+    tr.append(f1Cell);
+    if (!ternary) tr.append(aucCell);
   }
   wrap.append(table);
   panel.append(wrap);
   return panel;
 }
 
-function showDatasetMetrics() {
-  const container = $("dataset-metrics");
-  const subtitle = $("metrics-subtitle");
-  if (!container) return;
-  const compareMode = isCompareMode();
-  const sources = [];
-  const seen = new Set();
+function collectEvaluation() {
+  const groups = new Map();
+  let included = 0;
+  let withoutReference = 0;
+  let incompatible = 0;
   for (const row of state.rows) {
-    const key = row.file ? "Archivo local" : row.source;
-    if (!seen.has(key)) {
-      seen.add(key);
-      sources.push(key);
+    const result = currentResult(row);
+    if (result?.status !== "ok") continue;
+    if (!row.reference) {
+      withoutReference++;
+      continue;
     }
+    const results = state.pair ? [result.base, result.candidate] : [result];
+    if (!results.every((entry) => compare(entry, row.reference, state.mode))) {
+      incompatible++;
+      continue;
+    }
+    if (!groups.has(row.source)) groups.set(row.source, results.map(() => []));
+    results.forEach((entry, index) => groups.get(row.source)[index].push({ result: entry, reference: row.reference }));
+    included++;
   }
-
-  const collect = (picker) => {
-    const groups = sources.map((source) => {
-      const cases = state.rows
-        .filter((row) => (row.file ? "Archivo local" : row.source) === source)
-        .map((row) => ({ result: picker(row), reference: row.reference }));
-      return { name: source, isGlobal: false, metrics: binaryMetrics(cases) };
-    });
-    const allCases = state.rows.map((row) => ({ result: picker(row), reference: row.reference }));
-    groups.push({ name: "Global (lote)", isGlobal: true, metrics: binaryMetrics(allCases) });
-    return groups;
-  };
-
-  if (compareMode) {
-    container.className = "metrics-panels";
-    subtitle.textContent = "Tablas pareadas por dataset en el lote actual: Sin aumento (Base) frente a Con aumento de escala (δ en puntos porcentuales junto a F1 y AUROC).";
-    const baseGroups = collect((row) => {
-      const r = currentResult(row);
-      return r?.status === "ok" && r.mode === "compare" ? r.base : null;
-    });
-    const augGroups = collect((row) => {
-      const r = currentResult(row);
-      return r?.status === "ok" && r.mode === "compare" ? r.aug : null;
-    });
-    const baseMap = new Map(baseGroups.map((g) => [g.name, g.metrics]));
-    container.replaceChildren(
-      buildMetricsPanel("Sin aumento (Base)", "Control LODO", baseGroups),
-      buildMetricsPanel("Con aumento (Aumento de escala)", "Δ vs. Base (pp)", augGroups, baseMap),
-    );
-  } else {
-    container.className = "metrics-panels single";
-    subtitle.textContent = state.mode === "ternary"
-      ? "Desglose binario derivado por dataset (proyección P(Temprano)+P(Avanzado) frente a referencia binaria o agrupada)."
-      : "Desglose en vivo por dataset del modelo seleccionado (Exactitud, Precisión, Sensibilidad, Especificidad, TFP, TFN, F1 macro y AUROC).";
-    const singleGroups = collect((row) => currentResult(row));
-    const modelName = currentModel()?.name || "Modelo activo";
-    container.replaceChildren(buildMetricsPanel(modelName, state.mode === "ternary" ? "Proyección binaria" : "Lote actual", singleGroups));
-  }
+  return { groups, included, withoutReference, incompatible };
 }
 
-function buildMatrixNode(titleText, cases) {
-  const { classes, counts, total, binaryHealthy, withoutStage } = confusionMatrix(cases, state.mode);
+function buildMatrixNode(titleText, cases, batchSize = null) {
+  const { classes, counts, total } = confusionMatrix(cases, state.mode);
   const wrapper = node("div", "", "matrix");
   const table = node("table");
-  table.append(node("caption", titleText + " · " + total + (total === 1 ? " caso" : " casos")));
+  const tally = batchSize === null ? total + (total === 1 ? " caso" : " casos") : total + " de " + batchSize + " casos";
+  table.append(node("caption", titleText + " · " + tally));
   const header = table.createTHead().insertRow();
   for (const label of ["Referencia", ...classes.map((key) => labels[key])]) {
     const cell = node("th", label);
@@ -622,75 +672,144 @@ function buildMatrixNode(titleText, cases) {
     row.append(labelCell);
     counts[rowIndex].forEach((count, columnIndex) => {
       const tone = count ? (rowIndex === columnIndex ? "hit" : "miss") : "";
-      row.append(node("td", total ? String(count) : "—", tone));
+      row.append(node("td", String(count), tone));
     });
   });
   wrapper.append(table);
-  if (!total) {
-    const description = classes.length === 3
-      ? "La matriz requiere predicciones con una referencia de clase verificable."
-      : "La matriz requiere predicciones con referencias comparables.";
-    wrapper.append(node("p", description, "fine"));
-  }
-  return { wrapper, binaryHealthy, withoutStage };
+  return wrapper;
 }
 
-function showConfusion() {
-  const container = $("confusion-matrices");
-  if (isCompareMode()) {
-    const baseCases = state.rows.map((row) => {
-      const r = currentResult(row);
-      return { result: r?.status === "ok" && r.mode === "compare" ? r.base : null, reference: row.reference };
-    });
-    const augCases = state.rows.map((row) => {
-      const r = currentResult(row);
-      return { result: r?.status === "ok" && r.mode === "compare" ? r.aug : null, reference: row.reference };
-    });
-    const mBase = buildMatrixNode("Sin aumento (Base)", baseCases);
-    const mAug = buildMatrixNode("Con aumento (Aumento de escala)", augCases);
-    container.replaceChildren(mBase.wrapper, mAug.wrapper);
-    return;
+function showEvaluation() {
+  const { groups, included, withoutReference, incompatible } = collectEvaluation();
+  const parts = [
+    included + " de " + (included + withoutReference + incompatible) + " casos con predicción incluidos",
+    withoutReference ? withoutReference + " sin referencia" : "",
+    incompatible ? incompatible + " con referencia incompatible" : "",
+  ];
+  if (state.pair) parts.push("Ambos modelos se comparan sobre los mismos casos. Δ de F1 y AUROC en puntos porcentuales");
+  if (state.mode === "derived") parts.push("Temprano y Avanzado se agrupan en Glaucoma");
+  const scope = {
+    exp04: "Muestra ilustrativa del test interno",
+    "exp05-lodo": "Muestra ilustrativa LODO",
+    exploratorio: "Lote exploratorio",
+  }[experiment()];
+  $("metrics-task-heading").textContent = "Métricas por origen · " + taskCaption();
+  $("metrics-subtitle").textContent = [scope, ...parts].filter(Boolean).join(" · ") + ".";
+  $("metrics-empty").hidden = included > 0;
+  $("metrics-empty").textContent = withoutReference || incompatible
+    ? parts.filter(Boolean).slice(0, 3).join(" · ") + "."
+    : "Las métricas y matrices aparecen al evaluar imágenes con referencia compatible.";
+  $("live-evaluation").hidden = !included;
+  const global = state.scope === "lodo" && included > 0;
+  $("global-confusion").hidden = !global;
+  if (!included) return;
+
+  const metrics = $("dataset-metrics");
+  const focusedTable = document.activeElement.closest(".metrics-panel .table-wrap");
+  const index = [...metrics.querySelectorAll(".table-wrap")].indexOf(focusedTable);
+  const titles = state.pair ? armTitles() : [""];
+  const byArm = titles.map((_, index) => [...groups].map(([name, lists]) => {
+    const cases = lists[index];
+    const measures = state.mode === "ternary" ? ternaryMetrics(cases) : binaryMetrics(cases, state.mode);
+    return { name, cases, metrics: measures };
+  }));
+  const baseline = new Map(byArm[0].map(({ name, metrics }) => [name, metrics]));
+  if (global) {
+    $("global-matrices").replaceChildren(...byArm.map((arm, index) => {
+      const title = titles[index] || armTitles()[1];
+      return buildMatrixNode(title, arm.flatMap(({ cases }) => cases), state.rows.length);
+    }));
   }
-  const cases = state.rows.map((row) => ({ result: currentResult(row), reference: row.reference }));
-  const title = state.mode === "binary" ? "Clasificación binaria" : "Clasificación trinaria";
-  const { wrapper, binaryHealthy, withoutStage } = buildMatrixNode(title, cases);
-  container.replaceChildren(wrapper);
-  if (state.mode === "ternary") {
-    const notice = node("aside", "", "matrix-notice");
-    notice.setAttribute("aria-label", "Alcance de las referencias");
-    notice.append(
-      node("h3", "Qué permite verificar la referencia"),
-      node("p", "Una etiqueta binaria Sano corresponde a la fila Sano. Una etiqueta Glaucoma solo confirma presencia y deja el estadio sin verificar. Esas imágenes quedan fuera de la matriz y sirven para la comparación binaria derivada."),
-    );
-    if (binaryHealthy || withoutStage) {
-      notice.append(node("p", "En este lote: " + binaryHealthy + " Sano con referencia binaria incluidos · "
-        + withoutStage + " Glaucoma sin estadio excluidos.", "matrix-tally"));
-    }
-    container.append(notice);
-  }
+  metrics.classList.toggle("single", !state.pair);
+  metrics.replaceChildren(...byArm.map((arm, index) =>
+    buildMetricsPanel(titles[index], arm, index ? baseline : null)));
+  const matrices = $("confusion-matrices");
+  matrices.classList.toggle("paired", state.pair);
+  matrices.replaceChildren(...[...groups].flatMap(([name, lists]) =>
+    lists.map((cases, index) => buildMatrixNode([name, titles[index]].filter(Boolean).join(" · "), cases))));
+  if (index >= 0) metrics.querySelectorAll(".table-wrap")[index]?.focus({ preventScroll: true });
 }
 
 function showControls() {
   const busy = state.running || state.importing;
-  const canRun = currentModel()?.status === "ready" && state.rows.length > 0;
-  for (const input of modeInputs) input.disabled = busy;
-  modelSelect.disabled = busy || !currentModel();
+  const local = state.scope === "local";
+  const internal = experiment() === "exp04";
+  const available = state.rows.filter(eligibility);
+  const hasOk = available.some((row) => currentResult(row)?.status === "ok");
+  const pending = available.filter((row) => currentResult(row)?.status !== "ok").length;
+  const total = state.rows.length;
+  const activeIdx = state.rows.findIndex((row) => row.id === state.active);
+  const row = state.rows[activeIdx];
+
+  $("task-choice").hidden = !internal;
+  for (const input of modeInputs) {
+    input.disabled = busy || !internal;
+    input.checked = input.value === state.mode;
+  }
+  $("model-choice").hidden = !local;
+  modelSelect.disabled = busy || !state.catalogReady;
   $("dropzone").disabled = busy;
-  $("example-dataset").disabled = busy || state.examples.length === 0;
-  $("load-examples").disabled = busy || state.examples.length === 0;
-  $("run").disabled = busy || !canRun;
-  $("run").textContent = state.running ? "Procesando…" : "Ejecutar predicción";
-  $("clear").disabled = busy || state.rows.length === 0;
-  $("import-csv").disabled = busy || !state.rows.some((row) => row.file);
+  $("view-local").hidden = local || !state.localRows.length;
+  $("view-local").disabled = busy;
+  $("view-local").textContent = "Ver archivos locales (" + state.localRows.length + ")";
+  for (const button of $("example-datasets").children) {
+    button.disabled = busy;
+    button.setAttribute("aria-pressed", String(button.dataset.scope === state.scope));
+  }
+  const source = state.cohorts.get(state.scope)?.source;
+  $("examples-summary").textContent = source || (state.scope === "lodo" ? "Todas las cohortes · LODO binario" : "Elegir dataset");
+
+  const cohort = state.cohorts.get(state.scope);
+  const canCompare = state.scope === "lodo"
+    ? state.rows.some((item) => {
+      const { model, baseline } = state.cohorts.get(item.dataset_id).lodo;
+      return ready(model) && ready(baseline);
+    })
+    : internal ? state.mode === "derived" && Object.values(cohort.internal).every(ready)
+      : cohort && Object.values(cohort.lodo).every(ready);
+  $("compare-choice").hidden = (!canCompare && !state.pair) || state.baseline;
+  $("compare-models").disabled = busy;
+  $("compare-models").checked = state.pair;
+  $("compare-label").textContent = internal ? "Comparar con el entrenado en binario" : "Comparar con y sin aumento de escala";
+  $("use-baseline").hidden = !cohort || internal || ready(cohort.lodo.model) || !ready(cohort.lodo.baseline) || state.baseline;
+  $("use-baseline").disabled = busy;
+
+  const run = $("run");
+  run.hidden = state.running;
+  run.disabled = busy || !available.length;
+  if (!available.length) run.textContent = "Ejecutar análisis";
+  else if (state.pair) {
+    const action = !pending ? "Repetir comparación" :
+      pending === available.length ? "Ejecutar comparación" : "Completar comparación";
+    run.textContent = action + " (" + (pending || available.length) + ")";
+  } else if (available.length === 1) run.textContent = pending ? "Evaluar imagen" : "Reevaluar imagen";
+  else if (pending === available.length) run.textContent = "Ejecutar lote (" + available.length + ")";
+  else if (pending) run.textContent = "Evaluar pendientes y errores (" + pending + ")";
+  else run.textContent = "Reevaluar lote (" + available.length + ")";
+
+  const runOne = $("run-one");
+  runOne.hidden = total < 2 || available.length === 1;
+  runOne.disabled = busy || !row || !eligibility(row);
+  runOne.textContent = currentResult(row)?.status === "ok" ? "Reevaluar esta imagen" : "Evaluar esta imagen";
+  $("cancel-run").hidden = !state.running;
+  $("batch").hidden = !total;
+  $("clear").disabled = busy;
+  $("import-csv").disabled = busy;
+  $("csv-help").hidden = !local || !total;
+  $("export-csv").hidden = !hasOk;
+  $("export-csv").disabled = busy;
+  $("prev-case").disabled = activeIdx <= 0;
+  $("next-case").disabled = activeIdx < 0 || activeIdx >= total - 1;
+  $("toggle-zoom").disabled = viewport.hidden;
 }
 
 function render() {
   showCase();
-  showActiveModelBanner();
+  showModelStatus();
+  syncSourceFilter();
   showTable();
   showSummary();
-  showDatasetMetrics();
-  showConfusion();
+  showEvaluation();
   showControls();
 }
 
@@ -706,34 +825,75 @@ function showFeedback(message = "", issues = [], ok = false) {
   }
 }
 
-function resetBatch() {
-  for (const row of state.rows) if (row.file) URL.revokeObjectURL(row.url);
-  state.rows = [];
-  state.active = null;
-  state.nextId = 1;
-  state.starter = false;
+function resetViewFeedback() {
   state.progress = null;
-  showFeedback();
+  state.filterStatus = "all";
+  state.filterSource = "all";
+  $("input-feedback").textContent = "";
+  $("run-feedback").textContent = "";
 }
 
-function loadExamples(entries, starter = false) {
-  resetBatch();
-  state.rows = entries.map((entry) => ({
-    ...entry,
-    url: `/api/examples/${encodeURIComponent(entry.id)}/image`,
-    results: new Map(),
-  }));
-  state.active = state.rows[0]?.id;
-  state.starter = starter;
+function resetBatch() {
+  if (state.scope === "local") {
+    for (const row of state.localRows) URL.revokeObjectURL(row.url);
+    state.localRows = [];
+    state.nextId = 1;
+    state.localModel = "";
+    modelSelect.value = "";
+    showFeedback();
+  } else {
+    for (const row of state.rows) state.exampleCache.delete(row.id);
+  }
+  state.rows = [];
+  state.active = null;
+  state.scope = null;
+  state.mode = "binary";
+  state.pair = false;
+  state.baseline = false;
+  resetViewFeedback();
+  $("csv-help").open = false;
+  $("example-options").open = false;
+}
+
+function setScope(scope, rows, active = rows[0]?.id) {
+  state.scope = scope;
+  state.rows = rows;
+  state.active = active ?? null;
+  state.pair = false;
+  state.baseline = false;
+  state.mode = state.cohorts.get(scope)?.internal ? "ternary" : "binary";
+  if (scope === "local") state.mode = state.models.get(state.localModel)?.mode ?? "binary";
+  resetViewFeedback();
+  $("csv-help").open = false;
   render();
+}
+
+function loadExamples(scope) {
+  if (state.scope === scope && state.rows.length) return;
+  const entries = state.examples.filter((entry) => scope === "lodo" || entry.dataset_id === scope);
+  const rows = entries.map((entry) => {
+    if (!state.exampleCache.has(entry.id)) {
+      state.exampleCache.set(entry.id, {
+        ...entry,
+        url: "/api/examples/" + encodeURIComponent(entry.id) + "/image",
+        results: new Map(),
+      });
+    }
+    return state.exampleCache.get(entry.id);
+  });
+  setScope(scope, rows);
 }
 
 function upload(files) {
   if (!files.length || state.running || state.importing) return;
-  if (state.starter) resetBatch();
-  const available = MAX_ROWS - state.rows.length;
+  const available = MAX_ROWS - state.localRows.length;
+  if (available <= 0) {
+    setScope("local", state.localRows);
+    $("input-feedback").textContent = "El lote local alcanzó el máximo de " + MAX_ROWS + " archivos.";
+    return;
+  }
   const added = Array.from(files).slice(0, available).map((file) => ({
-    id: `U${String(state.nextId++).padStart(3, "0")}`,
+    id: "U" + String(state.nextId++).padStart(3, "0"),
     file,
     name: file.name,
     source: "Archivo local",
@@ -741,73 +901,106 @@ function upload(files) {
     reference: null,
     results: new Map(),
   }));
-  state.rows.push(...added);
-  state.active ??= added[0]?.id;
-  state.progress = null;
-  if (files.length > available) showFeedback(`El lote admite ${MAX_ROWS} archivos. Se omitieron ${files.length - available}.`);
-  render();
+  state.localRows.push(...added);
+  setScope("local", state.localRows, added[0].id);
+  if (files.length > available) {
+    $("input-feedback").textContent = "Se agregaron " + added.length + " de " + files.length + " archivos. El lote admite " + MAX_ROWS + ".";
+  }
 }
 
-async function runBatch() {
-  const model = currentModel();
-  if (!model || model.status !== "ready" || state.running || state.importing || !state.rows.length) return;
-  state.running = true;
-  state.starter = false;
-  state.progress = { done: 0, total: state.rows.length };
-  for (const row of state.rows) row.results.delete(model.id);
-  for (const row of state.rows) {
-    row.results.set(model.id, { status: "running" });
-    render();
+async function predict(row, modelId, signal) {
+  const query = new URLSearchParams({ model_id: modelId });
+  if (!row.file) query.set("example_id", row.id);
+  const response = await fetch(`/api/predict?${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: row.file,
+    signal,
+  });
+  return response.json();
+}
+
+async function evaluateRow(row, signal) {
+  const repeat = currentResult(row)?.status === "ok";
+  const models = routesFor(row).filter((id) => repeat || row.results.get(id)?.status !== "ok");
+  return Promise.all(models.map(async (id) => {
     try {
-      if (model.isCompare) {
-        const baseId = resolveModelForRow(model, row, "base");
-        const augId = resolveModelForRow(model, row, "aumento");
-        const [rBase, rAug] = await Promise.all([baseId, augId].map(async (mid) => {
-          const q = new URLSearchParams({ model_id: mid });
-          if (!row.file) q.set("example_id", row.id);
-          const resp = await fetch(`/api/predict?${q}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
-            body: row.file,
-          });
-          return resp.json();
-        }));
-        if (rBase.status === "ok" && rAug.status === "ok") {
-          row.results.set(model.id, { status: "ok", mode: "compare", base: rBase, aug: rAug });
-        } else {
-          row.results.set(model.id, {
-            status: "error",
-            model_id: model.id,
-            message: rBase.message || rAug.message || "Error al evaluar el par LODO.",
-          });
-        }
-      } else {
-        const targetModelId = resolveModelForRow(model, row);
-        const query = new URLSearchParams({ model_id: targetModelId });
-        if (!row.file) query.set("example_id", row.id);
-        const response = await fetch(`/api/predict?${query}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: row.file,
-        });
-        const result = await response.json();
-        if (targetModelId !== model.id) result.routed_model_id = targetModelId;
-        row.results.set(model.id, result);
-      }
+      return [id, await predict(row, id, signal)];
     } catch {
-      row.results.set(model.id, {
-        status: "error", model_id: model.id, message: "No se pudo comunicar con el motor local.",
-      });
+      return [id, { status: "error", model_id: id, message: "No se pudo comunicar con el motor local." }];
     }
-    state.progress.done++;
+  }));
+}
+
+function showRunRow(row) {
+  updateRowInTable(row);
+  if (row.id === state.active) showCase();
+}
+
+async function runRows(targetRows, trigger) {
+  if (state.running || state.importing || !targetRows.length) return;
+  state.running = true;
+  const controller = new AbortController();
+  state.abortController = controller;
+  state.progress = { done: 0, total: targetRows.length };
+  $("run-feedback").textContent = "";
+  const cancel = $("cancel-run");
+  cancel.textContent = "Cancelar";
+  cancel.removeAttribute("aria-disabled");
+  showControls();
+  cancel.focus();
+  showTable();
+  showCase();
+  showSummary();
+  try {
+    for (const row of targetRows) {
+      if (controller.signal.aborted) break;
+      state.processing = row;
+      showRunRow(row);
+      const results = await evaluateRow(row, controller.signal);
+      if (controller.signal.aborted) break;
+      for (const [id, result] of results) row.results.set(id, result);
+      state.processing = null;
+      state.progress.done++;
+      showRunRow(row);
+      showSummary();
+      showEvaluation();
+    }
+  } finally {
+    const restoreFocus = document.activeElement === cancel;
+    state.processing = null;
+    state.abortController = null;
+    state.running = false;
+    const { done, total } = state.progress;
+    $("run-feedback").textContent = controller.signal.aborted
+      ? `Ejecución detenida. Se procesaron ${done} de ${total} en este intento.`
+      : `Ejecución completada. Se procesaron ${done} de ${total}.`;
     render();
+    if (restoreFocus) trigger.focus();
   }
-  state.running = false;
-  render();
+}
+
+function runBatch(event) {
+  const available = state.rows.filter(eligibility);
+  const pending = available.filter((row) => currentResult(row)?.status !== "ok");
+  return runRows(pending.length ? pending : available, event.currentTarget);
+}
+
+function runSingle(event) {
+  const row = state.rows.find((item) => item.id === state.active);
+  if (row && eligibility(row)) return runRows([row], event.currentTarget);
+}
+
+function cancelRun() {
+  if (state.abortController?.signal.aborted) return;
+  $("cancel-run").textContent = "Deteniendo…";
+  $("cancel-run").setAttribute("aria-disabled", "true");
+  state.abortController?.abort();
 }
 
 async function attachCsv(file) {
-  if (!file) return;
+  if (!file || state.running || state.importing || !$("csv-help").open) return;
+  const restoreFocus = document.activeElement === $("import-csv");
   state.importing = true;
   render();
   try {
@@ -827,56 +1020,159 @@ async function attachCsv(file) {
     const count = Object.keys(result.references).length;
     showFeedback(`${count} ${count === 1 ? "etiqueta aplicada" : "etiquetas aplicadas"}.`, result.issues, true);
   } catch (error) {
-    showFeedback(error instanceof TypeError ? "Lee el CSV como UTF-8 y verifica que el motor local esté activo." : error.message);
+    showFeedback(error instanceof TypeError ? "Usa un CSV en UTF-8 y comprueba que el motor local esté activo." : error.message);
   } finally {
     state.importing = false;
     render();
+    if (restoreFocus && document.activeElement === document.body && $("csv-help").open) $("import-csv").focus();
   }
 }
 
 retina.addEventListener("load", () => {
-  retina.hidden = false;
+  if (!retina.hasAttribute("src") || !retina.naturalWidth) return;
+  viewport.hidden = false;
+  $("toggle-zoom").disabled = false;
   $("image-empty").hidden = true;
 });
 retina.addEventListener("error", () => {
-  retina.hidden = true;
+  if (!retina.hasAttribute("src")) return;
+  viewport.hidden = true;
+  $("toggle-zoom").disabled = true;
   $("image-empty").hidden = false;
   $("image-empty").lastElementChild.textContent = "Vista previa no disponible";
 });
 for (const input of modeInputs) {
   input.addEventListener("change", () => {
+    if (experiment() !== "exp04" || state.running || state.importing) return;
     state.mode = input.value;
-    state.progress = null;
-    showModels();
+    state.pair = false;
+    resetViewFeedback();
     render();
   });
 }
 modelSelect.addEventListener("change", () => {
-  state.chosen[state.mode] = modelSelect.value;
-  state.progress = null;
-  showModels();
+  if (state.scope !== "local" || state.running || state.importing) return;
+  state.localModel = modelSelect.value;
+  state.mode = state.models.get(state.localModel)?.mode ?? "binary";
+  resetViewFeedback();
   render();
 });
-function selectedExamples() {
-  const chosen = $("example-dataset").value;
-  return chosen === "all" ? state.examples : state.examples.filter((entry) => entry.source === chosen);
-}
+$("compare-models").addEventListener("change", (event) => {
+  if ($("compare-choice").hidden || state.running || state.importing) return;
+  state.pair = event.target.checked;
+  resetViewFeedback();
+  render();
+});
+$("use-baseline").addEventListener("click", () => {
+  if ($("use-baseline").hidden || state.running || state.importing) return;
+  state.baseline = true;
+  resetViewFeedback();
+  render();
+  $("run").focus();
+});
+$("view-local").addEventListener("click", () => {
+  if (state.running || state.importing) return;
+  setScope("local", state.localRows);
+  if (modelSelect.disabled) $("dropzone").focus();
+  else modelSelect.focus();
+});
 
 function populateExampleDatasets() {
-  const select = $("example-dataset");
   const counts = new Map();
-  for (const entry of state.examples) {
-    counts.set(entry.source, (counts.get(entry.source) || 0) + 1);
+  for (const entry of state.examples) counts.set(entry.dataset_id, (counts.get(entry.dataset_id) || 0) + 1);
+  const datasets = $("example-datasets");
+  const panel = $("example-options");
+  const options = [...state.cohorts.values()].filter(({ id }) => counts.has(id));
+  if (options.length > 1) {
+    counts.set("lodo", state.examples.length);
+    options.push({ id: "lodo", source: "Todas las cohortes · LODO binario" });
   }
-  const options = [new Option(`Todos los datasets (${state.examples.length} · 6 por fuente)`, "all")];
-  for (const [source, count] of counts) {
-    options.push(new Option(`${source} (${count})`, source));
+  for (const { id, source } of options) {
+    const button = node("button", source + " (" + counts.get(id) + ")", "button secondary");
+    button.type = "button";
+    button.dataset.scope = id;
+    button.addEventListener("click", () => {
+      if (state.running || state.importing) return;
+      loadExamples(id);
+      panel.open = false;
+      $("examples-summary").focus({ preventScroll: true });
+    });
+    datasets.append(button);
   }
-  select.replaceChildren(...options);
+  panel.hidden = !options.length;
 }
 
-$("example-dataset").addEventListener("change", () => loadExamples(selectedExamples()));
-$("load-examples").addEventListener("click", () => loadExamples(selectedExamples()));
+function exportResultsCsv() {
+  const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const lines = [[
+    "id", "archivo", "fuente", "modelo", "prediccion", "probabilidad_positiva", "umbral_tau",
+    "referencia", "comparacion", "nivel_referencia", "nivel_comparacion", "prediccion_binaria_derivada",
+    "dataset_id", "particion_auditada", "protocolo", "tarea", "variante", "semilla_lodo",
+    "referencia_en_tarea", "incluido_en_metricas", "motivo_exclusion",
+  ].join(",")];
+  const protocol = experiment();
+  const comparisonLevels = { direct: "Directa", grouped: "Referencia agrupada", derived: "Binaria derivada" };
+  for (const row of state.rows) {
+    const res = currentResult(row);
+    if (res?.status !== "ok") continue;
+    const refText = row.reference ? labels[row.reference.label] : "";
+    const filename = /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(row.name) ? "'" + row.name : row.name;
+    const results = state.pair ? [res.base, res.candidate] : [res];
+    const comparisons = results.map((result) => compare(result, row.reference, state.mode));
+    const included = comparisons.every(Boolean);
+    const exclusion = included ? "" : (row.reference ? "Referencia incompatible con la tarea" : "Sin referencia");
+    const variants = state.pair ? armTitles() :
+      [protocol === "exp05-lodo" ? armTitles()[state.baseline ? 0 : 1] : ""];
+    for (const [index, result] of results.entries()) {
+      const displayed = forTask(result, state.mode);
+      const comp = comparisons[index];
+      lines.push([
+        row.id,
+        filename,
+        row.source,
+        result.model_id,
+        labels[displayed?.prediction],
+        displayed?.decision_summary?.positive_score,
+        displayed?.decision_summary?.threshold,
+        refText,
+        comp ? (comp.match ? "Coincide" : "Discrepa") : "",
+        row.reference && (row.reference.level === "binary" ? "Binaria" : "Trinaria"),
+        comparisonLevels[comp?.level],
+        state.mode === "derived" ? labels[result.binary_projection?.label] : "",
+        row.dataset_id,
+        row.audit_split,
+        protocol,
+        state.mode,
+        variants[index],
+        protocol === "exp05-lodo" ? state.lodoSeed : "",
+        labels[comp?.expected],
+        included ? "Sí" : "No",
+        exclusion,
+      ].map(esc).join(","));
+    }
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `resultados_glaucoma_${state.scope}_${state.mode}.csv`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function stepCase(delta) {
+  const idx = state.rows.findIndex((r) => r.id === state.active);
+  const next = state.rows[idx + delta];
+  if (!next) return false;
+  const focused = document.activeElement;
+  const inViewport = focused === viewport;
+  openCase(next.id);
+  if (inViewport || focused.disabled) $("viewer-heading").focus({ preventScroll: true });
+  return true;
+}
+
 $("dropzone").addEventListener("click", () => $("images").click());
 $("images").addEventListener("change", (event) => {
   upload(event.target.files);
@@ -888,6 +1184,7 @@ for (const type of ["dragover", "drop"]) {
   });
 }
 $("dropzone").addEventListener("dragover", (event) => {
+  if ($("dropzone").disabled || !event.dataTransfer.types.includes("Files")) return;
   event.preventDefault();
   $("dropzone").classList.add("dragging");
 });
@@ -898,6 +1195,27 @@ $("dropzone").addEventListener("drop", (event) => {
   upload(event.dataTransfer.files);
 });
 $("run").addEventListener("click", runBatch);
+$("run-one").addEventListener("click", runSingle);
+$("cancel-run").addEventListener("click", cancelRun);
+$("export-csv").addEventListener("click", exportResultsCsv);
+$("prev-case").addEventListener("click", () => stepCase(-1));
+$("next-case").addEventListener("click", () => stepCase(1));
+$("toggle-zoom").addEventListener("click", () => setZoom(!state.zoomed));
+$("image-stage").closest(".image-card").addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (state.zoomed && event.target === viewport)) return;
+  const delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (delta && stepCase(delta)) event.preventDefault();
+});
+$("filter-pills").addEventListener("click", (event) => {
+  const btn = event.target.closest(".filter-pill");
+  if (!btn) return;
+  state.filterStatus = btn.dataset.filter;
+  showTable();
+});
+$("filter-source").addEventListener("change", (event) => {
+  state.filterSource = event.target.value;
+  showTable();
+});
 $("clear").addEventListener("click", () => {
   resetBatch();
   render();
@@ -914,30 +1232,29 @@ async function init() {
   try {
     const response = await fetch("/api/catalog");
     if (!response.ok) throw new Error("Catálogo no disponible");
-    const catalog = await response.json();
-    state.models = catalog.models;
-    state.examples = catalog.examples;
-    const issues = [...catalog.example_issues];
-    for (const mode of ["binary", "ternary"]) {
-      const choices = allModelsForMode(mode);
-      const autoPreferred = mode === "binary" ? choices.find((m) => m.id === "lodo-auto-compare") : null;
-      const preferred = autoPreferred || choices.find((model) => model.id === catalog.defaults[mode]);
-      state.chosen[mode] = (preferred?.status === "ready" ? preferred :
-        choices.find((model) => model.status === "ready") || preferred || choices[0])?.id;
-      if (preferred?.status !== "ready" && preferred) {
-        issues.push(`${mode === "binary" ? "Binario" : "Trinario"} · ${preferred.message}`);
-      }
-    }
+    const { models, evaluation, examples, example_issues: issues } = await response.json();
+    state.models = new Map(models.map((model) => [model.id, model]));
+    state.cohorts = new Map(evaluation.cohorts.map((entry) => [entry.id, entry]));
+    state.lodoSeed = evaluation.lodo_seed;
+    state.examples = examples.filter((entry) => state.cohorts.has(entry.dataset_id));
     if (issues.length) {
       $("catalog-alert").textContent = issues.join(" ");
       $("catalog-alert").hidden = false;
     }
-    showModels();
+    modelSelect.replaceChildren(new Option("Elige un modelo", ""));
+    for (const id of evaluation.local_models) {
+      const model = state.models.get(id);
+      if (!model) continue;
+      const name = model.mode === "ternary" ? "Trinario · Exp. 04 Moondream" : "Binario · Exp. 04 Moondream";
+      const option = new Option(name + (ready(id) ? "" : " · No disponible"), id);
+      option.disabled = !ready(id);
+      modelSelect.add(option);
+    }
     populateExampleDatasets();
-    if (state.examples.length && !state.rows.length) loadExamples(selectedExamples(), true);
+    state.catalogReady = true;
   } catch {
-    $("model-status").textContent = "No se pudo consultar el catálogo de modelos.";
-    modelSelect.replaceChildren(new Option("Motor no disponible", ""));
+    $("model-status").textContent = "No se pudo cargar el catálogo de evaluación.";
+    $("model-status").classList.add("error");
   }
   render();
 }

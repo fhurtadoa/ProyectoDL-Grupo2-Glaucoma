@@ -19,7 +19,9 @@ El arranque usa CUDA automáticamente si está disponible. Usa `python -m demo_g
 
 Los diez checkpoints provienen de los dos experimentos finales independientes ([04](../04_experimento_trinario_vs_binario/01_convnext_trinario_vs_binario.ipynb) y [05](../05_experimento_data_augmentation/02_convnext_data_augmentation.ipynb)) sobre el dataset auditado sin fuga de datos ([dataset_auditado.csv](../utilidades/dataset_auditado.csv)). Todos comparten la arquitectura **ConvNeXt-Tiny**, softmax y umbral operativo $\tau$ calibrado únicamente en la partición de validación buscando especificidad $\ge 0{,}95$.
 
-En **Modo Binario**, la opción predeterminada **LODO · Comparar Sin aumento vs. Con aumento (auto)** ejecuta automáticamente ambos brazos (`Base` y `Aumento de escala`) para cada imagen usando el *fold* que excluyó su dataset, y reporta las dos tablas comparativas de métricas por dataset (`Exactitud`, `Precisión`, `Sensibilidad`, `Especificidad`, `TFP`, `TFN`, `F1 macro` y `AUROC`) junto con sus matrices de confusión pareadas:
+El dataset determina la tarea y el checkpoint del recorrido principal. RIM-ONE DL, ACRIMA y EyePACS REAL usan evaluación binaria con el *fold* que excluyó la cohorte elegida. Se parte de **Con aumento de escala** y **Comparar con y sin aumento de escala** añade el checkpoint entrenado sin aumento sobre los mismos casos. La opción **Todas las cohortes · LODO binario** incluye también el fold sin Moondream y muestra primero la matriz global de conteos de cada variante activa, seguida de las métricas y matrices por dataset.
+
+**Moondream Staged · test** usa el protocolo interno del Exp. 04. La vista **Trinaria** evalúa Sano, Temprano y Avanzado. **Binaria derivada** reutiliza el mismo checkpoint y aplica el umbral a la suma de las probabilidades de Temprano y Avanzado. En esa vista se puede añadir el checkpoint entrenado en binario como comparador.
 
 | Modo y variante | Checkpoint en `modelos/` | Regla de decisión |
 | --- | --- | --- |
@@ -30,9 +32,9 @@ En **Modo Binario**, la opción predeterminada **LODO · Comparar Sin aumento vs
 | Binario · Exp. 04 Moondream estándar | `convnext_tiny_2c_estandar.pth` | Softmax con $\tau = 0{,}90$ |
 | Trinario · Exp. 04 Moondream estándar **(predeterminado)** | `convnext_tiny_3c_estandar.pth` | Softmax; si $P(\text{Temprano})+P(\text{Avanzado}) \ge 0{,}81$, elige mayor estadio |
 
-Las seis variantes convierten a RGB, redimensionan directamente a 224 × 224 con interpolación bilineal, convierten a tensor y normalizan con media `[0.485, 0.456, 0.406]` y desviación `[0.229, 0.224, 0.225]`, sin recortes ni reorientación EXIF adicional.
+Los diez modelos convierten a RGB, redimensionan directamente a 224 × 224 con interpolación bilineal, convierten a tensor y normalizan con media `[0.485, 0.456, 0.406]` y desviación `[0.229, 0.224, 0.225]`, sin recortes ni reorientación EXIF adicional.
 
-Si falta un peso o es incompatible, la interfaz indica el estado en el selector y preselecciona una variante disponible del mismo modo cuando existe.
+Si falta un peso, la interfaz indica qué análisis queda indisponible. En una cohorte LODO individual se puede elegir explícitamente la variante Base si está disponible. En el recorrido conjunto se muestran las cohortes indisponibles y se ejecutan las que tienen los pesos requeridos.
 
 ## Ejemplos precargados por dataset
 
@@ -43,14 +45,16 @@ La demo incluye **24 retinografías precargadas (6 por cada cohorte)** verificad
 - **EyePACS REAL (6):** 3 Sano, 3 Glaucoma (cohorte externa de campo amplio).
 - **Moondream Staged · test (6):** 2 Sano, 2 Temprano, 2 Avanzado (conjunto de prueba interno nunca visto en entrenamiento ni validación).
 
-Desde el selector **Lote precargado por dataset** puedes cargar los 24 casos juntos o filtrar 6 casos de un dataset específico.
+Abre **Elegir dataset** y selecciona una cohorte o el recorrido LODO conjunto. Cada ejemplo se verifica contra la cohorte, la etiqueta y la partición del CSV auditado. Los seis ejemplos de Moondream pertenecen al `test` auditado. El lote activo muestra seis casos por cohorte y las inferencias LODO usan la semilla 42. La referencia del estudio usa las cohortes completas y el promedio de tres semillas.
 
-Para imágenes propias, abre la fila y selecciona **Editar referencia** o importa un CSV UTF-8 con comas (`id,nivel,etiqueta` o `archivo,nivel,etiqueta`), hasta 100 archivos JPEG, PNG o WebP (máx. 18 MiB y 40 MP).
+Puedes agregar hasta 100 archivos JPEG, PNG o WebP (máx. 18 MiB y 40 MP por archivo). El lote local conserva sus archivos y etiquetas al cambiar de cohorte y requiere elegir un modelo exploratorio. Usa **Editar referencia** en el resultado o importa un CSV UTF-8 con comas (`id,nivel,etiqueta` o `archivo,nivel,etiqueta`).
+
+Usa la acción principal para ejecutar el lote o procesar sus pendientes y errores. **Evaluar esta imagen** está en el resultado cuando hay varias imágenes evaluables. **Exportar lote (CSV)** incluye las predicciones de la tarea activa, con independencia de los filtros de la tabla. Registra el protocolo, el checkpoint, el umbral, la referencia utilizada y la elegibilidad para métricas. Las métricas y matrices usan el mismo denominador por cohorte. El F1 macro se muestra cuando todas las clases de la tarea tienen referencias y el AUROC binario requiere positivos y negativos.
 
 ## Sustituir modelos y ejemplos
 
 1. Guarda el checkpoint dentro de `modelos/` y regístralo en [models.json](models.json) indicando `id`, `mode`, `name`, `architecture` (`convnext_tiny` o `resnet18`), `checkpoint_key` si aplica, `weights`, `classes`, `protocol`, `decision` y `summary`.
-2. La API expone `GET /api/catalog`, `GET /api/examples/<id>/image`, `POST /api/predict?model_id=…` y `POST /api/labels`. Una inferencia exitosa devuelve `status`, `model_id`, `prediction`, `scores`, `binary_projection`, `decision_summary` y `diagnostics`.
+2. Declara la asignación de cohortes y checkpoints en el bloque `evaluation` de `models.json`. `GET /api/catalog` publica esa asignación y la partición auditada de los ejemplos. La API también expone `GET /api/examples/<id>/image`, `POST /api/predict?model_id=…` y `POST /api/labels`. Una inferencia exitosa devuelve `status`, `model_id`, `prediction`, `scores`, `binary_projection`, `decision_summary` y `diagnostics`.
 
 ## Verificación
 
@@ -63,8 +67,8 @@ python -m demo_glaucoma.verify --device cuda
 
 | Tiempo | Acción y explicación |
 | --- | --- |
-| **0:00–0:45** | Abre la demo. Señala **Binario** y **ConvNeXt-Tiny · Con aumento de escala (ganador binario)** ($\tau = 0{,}95$). Presenta el lote RIM-ONE DL y ejecuta predicción. |
-| **0:45–1:45** | En `r1_Im003.png` y `r1_Im069.png`, muestra el panel **Explicación de la predicción**: encuadre lleno (`0 %` borde negro), margen holgado frente a $\tau$ y coincidencia clara. |
-| **1:45–2:45** | Abre `r1_Im008.png` (`Sano` marcado `Glaucoma` con `96,0 %`): explica en el panel que está a solo `+1,0 pp` del umbral $\tau=0{,}95$ calibrado en Moondream. |
-| **2:45–4:15** | Cambia a **Trinario** (**ConvNeXt-Tiny · Receta estándar**, $\tau=0{,}81$) y ejecuta el lote. Abre `r1_Im069.png` (`Avanzado`) y señala la comparación binaria derivada. |
-| **4:15–5:00** | Abre `r2_Im275.png`: en trinario estándar queda en `54,5 %` (< $\tau=0{,}81$, falso negativo), mientras que en binario con aumento supera el corte (`96,0 %`). Cierra conectando invariancia de escala y calibración de umbral fuera de dominio. |
+| **0:00–1:00** | Elige **RIM-ONE DL**. Señala que el modelo binario asignado usa el fold que excluyó esa cohorte. Ejecuta el lote. |
+| **1:00–2:15** | Activa **Comparar con y sin aumento de escala**. Revisa una imagen y compara las matrices de ambos brazos sobre los mismos casos. |
+| **2:15–3:30** | Elige **Moondream Staged · test**. Ejecuta la vista **Trinaria** y revisa la matriz por estadio. |
+| **3:30–4:30** | Cambia a **Binaria derivada**. Explica la suma de probabilidades y el umbral de $0{,}81$. La predicción se reutiliza y la matriz pasa a dos clases. |
+| **4:30–5:00** | Abre la referencia del estudio LODO y señala el alcance de las cohortes completas y el promedio de tres semillas. |

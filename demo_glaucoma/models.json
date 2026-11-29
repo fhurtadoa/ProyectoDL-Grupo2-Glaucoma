@@ -3,6 +3,45 @@
     "binary": "lodo-sin-rim-aumento",
     "ternary": "exp04-trinario-estandar"
   },
+  "evaluation": {
+    "cohorts": [
+      {
+        "id": "rim",
+        "source": "RIM-ONE DL",
+        "collection": "RIM-ONE DL",
+        "split": "externo",
+        "reference_level": "binary",
+        "lodo": { "model": "lodo-sin-rim-aumento", "baseline": "lodo-sin-rim-base" }
+      },
+      {
+        "id": "acrima",
+        "source": "ACRIMA",
+        "collection": "ACRIMA",
+        "split": "externo",
+        "reference_level": "binary",
+        "lodo": { "model": "lodo-sin-acrima-aumento", "baseline": "lodo-sin-acrima-base" }
+      },
+      {
+        "id": "eyepacs",
+        "source": "EyePACS REAL",
+        "collection": "EyePACS REAL",
+        "split": "externo",
+        "reference_level": "binary",
+        "lodo": { "model": "lodo-sin-eyepacs-aumento", "baseline": "lodo-sin-eyepacs-base" }
+      },
+      {
+        "id": "moondream",
+        "source": "Moondream Staged · test",
+        "collection": "Moondream Staged",
+        "split": "test",
+        "reference_level": "ternary",
+        "lodo": { "model": "lodo-sin-moondream-aumento", "baseline": "lodo-sin-moondream-base" },
+        "internal": { "model": "exp04-trinario-estandar", "binary_comparator": "exp04-binario-estandar" }
+      }
+    ],
+    "local_models": ["exp04-binario-estandar", "exp04-trinario-estandar"],
+    "lodo_seed": 42
+  },
   "protocols": {
     "convnext-eval": {
       "color": "RGB",

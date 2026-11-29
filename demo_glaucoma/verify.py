@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -97,6 +98,40 @@ def verify_label_import():
     print("CSV: nombre ambiguo, etiqueta inválida e ID duplicado rechazados.")
 
 
+def verify_evaluation_catalog(engine):
+    catalog = create_app(engine).test_client().get("/api/catalog").get_json()
+    evaluation = catalog["evaluation"]
+    cohorts = {cohort["id"]: cohort for cohort in evaluation["cohorts"]}
+    assert set(cohorts) == {"rim", "acrima", "eyepacs", "moondream"}
+    assert {key for key, cohort in cohorts.items() if "internal" in cohort} == {"moondream"}
+    assert cohorts["moondream"]["internal"] == {
+        "model": "exp04-trinario-estandar", "binary_comparator": "exp04-binario-estandar",
+    }
+    assert evaluation["lodo_seed"] == 42
+    assert set(evaluation["local_models"]) == {"exp04-binario-estandar", "exp04-trinario-estandar"}
+    for key, cohort in cohorts.items():
+        assert cohort["lodo"] == {"model": f"lodo-sin-{key}-aumento", "baseline": f"lodo-sin-{key}-base"}
+        assert all(engine.catalog[model]["mode"] == "binary" for model in cohort["lodo"].values())
+    assert not catalog["example_issues"]
+    assert Counter((row["dataset_id"], row["audit_split"], row["reference"]["level"]) for row in catalog["examples"]) == {
+        ("moondream", "test", "ternary"): 6,
+        **{(key, "externo", "binary"): 6 for key in ("rim", "acrima", "eyepacs")},
+    }
+    dataset_audit = pd.read_csv(ROOT / "utilidades/dataset_auditado.csv")
+    training_example = dataset_audit[
+        (dataset_audit["coleccion"] == "Moondream Staged") &
+        (dataset_audit["split"] == "train") & (dataset_audit["clase"] == "normal")
+    ].iloc[0]["id"]
+    manifest = json.loads((DEMO / "examples.json").read_text(encoding="utf-8"))
+    test_example = next(item for item in manifest if item["id"] == "moondream-normal-1")
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "examples.json"
+        path.write_text(json.dumps([{**test_example, "path": training_example}]), encoding="utf-8")
+        examples, issues = load_examples(path, evaluation=evaluation)
+    assert not examples and len(issues) == 1
+    print("Catálogo: cuatro rutas LODO, seis casos de test trinario y rechazo de un caso de entrenamiento.")
+
+
 def verify_unavailable_models():
     config = json.loads((DEMO / "models.json").read_text(encoding="utf-8"))
     config["models"][0]["weights"] = "modelos/falta-este-checkpoint.pth"
@@ -109,6 +144,12 @@ def verify_unavailable_models():
     assert statuses[0] == "missing" and statuses[-1] == "invalid"
     assert all(s == "ready" for s in statuses[1:-1])
     client = create_app(engine).test_client()
+    catalog = client.get("/api/catalog").get_json()
+    cohorts = {cohort["id"]: cohort for cohort in catalog["evaluation"]["cohorts"]}
+    statuses_by_id = {model["id"]: model["status"] for model in catalog["models"]}
+    assert statuses_by_id[cohorts["rim"]["lodo"]["model"]] == "missing"
+    assert statuses_by_id[cohorts["rim"]["lodo"]["baseline"]] == "ready"
+    assert all(statuses_by_id[model] == "ready" for model in cohorts["acrima"]["lodo"].values())
     query = {"model_id": "exp04-trinario-estandar", "example_id": "rim-normal"}
     assert client.post("/api/predict", query_string=query).status_code == 409
     query["model_id"] = "lodo-sin-rim-base"
@@ -123,5 +164,6 @@ if __name__ == "__main__":
     engine = Engine(device=options.device)
     print(f"Verificación en {engine.device.type.upper()}.")
     verify_predictions(engine)
+    verify_evaluation_catalog(engine)
     verify_label_import()
     verify_unavailable_models()
