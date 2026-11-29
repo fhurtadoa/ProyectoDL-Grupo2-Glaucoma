@@ -217,6 +217,11 @@ tr:last-child td:last-child { border-bottom-right-radius: 12px; }
 @media (max-width: 530px) { .team ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 .example-options { margin-top: 8px; padding: 0; }
+.example-size { margin: 8px 0; }
+.expanded-cohort { display: flex; gap: 6px; align-items: baseline; padding: 3px 0; color: var(--ink); }
+.expanded-cohort input { margin: 0; accent-color: var(--blue); }
+#expanded-cohorts { margin-bottom: 6px; }
+.batch-pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
 .example-datasets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
 .example-datasets .button { font-size: .79rem; padding-inline: 6px; }
 .example-datasets .button[aria-pressed="true"] { border-color: var(--blue); background: var(--sky); }

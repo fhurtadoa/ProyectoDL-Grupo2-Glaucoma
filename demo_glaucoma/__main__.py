@@ -21,6 +21,8 @@ def create_app(engine=None, example_catalog=None):
     engine = engine if engine is not None else Engine()
     evaluation = getattr(engine, "evaluation", None)
     examples, example_issues = example_catalog if example_catalog is not None else load_examples(evaluation=evaluation)
+    expanded, expanded_issues = load_examples(evaluation=evaluation, expanded=True) if example_catalog is None else ({}, [])
+    available_examples = {**expanded, **examples}
 
     @app.after_request
     def local_response(response):
@@ -49,14 +51,15 @@ def create_app(engine=None, example_catalog=None):
             evaluation=evaluation,
             device=engine.device.type,
             examples=[entry["public"] for entry in examples.values()],
-            example_issues=example_issues,
+            example_issues=[*example_issues, *expanded_issues],
+            expanded_examples=[entry["public"] for entry in expanded.values()],
         )
 
     @app.get("/api/examples/<identifier>/image")
     def example_image(identifier):
-        if identifier not in examples or not examples[identifier]["path"].is_file():
+        if identifier not in available_examples or not available_examples[identifier]["path"].is_file():
             abort(404)
-        return send_file(examples[identifier]["path"])
+        return send_file(available_examples[identifier]["path"])
 
     @app.post("/api/predict")
     def predict():
@@ -66,7 +69,7 @@ def create_app(engine=None, example_catalog=None):
             return jsonify(status="error", model_id=model_id,
                            message=entry.get("message", "Modelo desconocido.")), 409
         if "example_id" in request.args:
-            entry = examples.get(request.args["example_id"])
+            entry = available_examples.get(request.args["example_id"])
             if entry is None:
                 return jsonify(status="error", model_id=model_id, message="Ejemplo desconocido."), 404
             try:

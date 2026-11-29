@@ -117,6 +117,24 @@ def verify_evaluation_catalog(engine):
         ("moondream", "test", "ternary"): 6,
         **{(key, "externo", "binary"): 6 for key in ("rim", "acrima", "eyepacs")},
     }
+    expanded = catalog["expanded_examples"]
+    assert Counter((row["dataset_id"], row["audit_split"], row["reference"]["level"]) for row in expanded) == {
+        ("rim", "externo", "binary"): 447,
+        ("acrima", "externo", "binary"): 703,
+        ("eyepacs", "externo", "binary"): 200,
+        ("moondream", "test", "ternary"): 95,
+    }
+    by_id = {row["id"]: row for row in expanded}
+    assert len(by_id) == len(expanded)
+    assert all(by_id[row["id"]] == row for row in catalog["examples"])
+    client = create_app(engine).test_client()
+    for key, cohort in cohorts.items():
+        item = next(row for row in expanded if row["dataset_id"] == key and row["id"].startswith("lote-"))
+        assert client.get(f"/api/examples/{item['id']}/image").status_code == 200
+        model = cohort["lodo"]["model"]
+        response = client.post("/api/predict", query_string={"example_id": item["id"], "model_id": model})
+        assert response.status_code == 200 and response.get_json()["model_id"] == model
+    print("Lote ampliado: 1445 casos auditados, 24 compartidos con la muestra rápida y 4 rutas de inferencia verificadas.")
     dataset_audit = pd.read_csv(ROOT / "utilidades/dataset_auditado.csv")
     training_example = dataset_audit[
         (dataset_audit["coleccion"] == "Moondream Staged") &

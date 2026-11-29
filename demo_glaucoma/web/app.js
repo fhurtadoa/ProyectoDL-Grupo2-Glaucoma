@@ -15,6 +15,9 @@ const state = {
   models: new Map(),
   cohorts: new Map(),
   examples: [],
+  expandedExamples: [],
+  exampleSelection: "",
+  page: 0,
   exampleCache: new Map(),
   localRows: [],
   rows: [],
@@ -30,6 +33,7 @@ const state = {
   abortController: null,
 };
 const MAX_ROWS = 100;
+const PAGE_SIZE = 24;
 const percent = new Intl.NumberFormat("es-CO", { style: "percent", maximumFractionDigits: 1 });
 
 function node(tag, content = "", className = "") {
@@ -503,7 +507,16 @@ function showTable() {
     }));
   }
   const rows = $("rows");
-  const visible = state.rows.filter((row) => rowMatchesFilter(row, compareMode));
+  const matching = state.rows.filter((row) => rowMatchesFilter(row, compareMode));
+  const pages = Math.ceil(matching.length / PAGE_SIZE);
+  state.page = Math.min(state.page, Math.max(0, pages - 1));
+  const offset = state.page * PAGE_SIZE;
+  const visible = matching.slice(offset, offset + PAGE_SIZE);
+  $("batch-pagination").hidden = pages < 2;
+  $("batch-prev").disabled = state.page === 0;
+  $("batch-next").disabled = state.page + 1 >= pages;
+  const pageLabel = `${offset + 1}–${offset + visible.length} de ${matching.length}`;
+  if ($("batch-page").textContent !== pageLabel) $("batch-page").textContent = pageLabel;
   if (visible.length) {
     rows.replaceChildren(...visible.map((row) => tableRow(row, compareMode)));
   } else {
@@ -530,7 +543,7 @@ function updateRowInTable(row) {
   if (existing && rowMatchesFilter(row, compareMode) && !existing.contains(document.activeElement)) {
     existing.replaceWith(tableRow(row, compareMode));
     showFilters();
-  } else if (existing || rowMatchesFilter(row, compareMode)) {
+  } else if (existing || (state.filterStatus !== "all" && rowMatchesFilter(row, compareMode))) {
     showTable();
   } else {
     showFilters();
@@ -693,8 +706,11 @@ function showEvaluation() {
     "exp05-lodo": "Muestra ilustrativa LODO",
     exploratorio: "Lote exploratorio",
   }[experiment()];
+  const coverage = state.exampleSelection.startsWith("expanded:")
+    ? (experiment() === "exp04" ? "Lote ampliado del test interno" : "Lote ampliado LODO")
+    : scope;
   $("metrics-task-heading").textContent = "Métricas por origen · " + taskCaption();
-  $("metrics-subtitle").textContent = [scope, ...parts].filter(Boolean).join(" · ") + ".";
+  $("metrics-subtitle").textContent = [coverage, ...parts].filter(Boolean).join(" · ") + ".";
   $("metrics-empty").hidden = included > 0;
   $("metrics-empty").textContent = withoutReference || incompatible
     ? parts.filter(Boolean).slice(0, 3).join(" · ") + "."
@@ -756,8 +772,13 @@ function showControls() {
     button.disabled = busy;
     button.setAttribute("aria-pressed", String(button.dataset.scope === state.scope));
   }
+  for (const input of document.querySelectorAll("#example-options input")) {
+    input.disabled = busy || (input.id === "expanded-size" && !state.expandedExamples.length);
+  }
+  updateExpandedChoice();
   const source = state.cohorts.get(state.scope)?.source;
-  $("examples-summary").textContent = source || (state.scope === "lodo" ? "Todas las cohortes · LODO binario" : "Elegir dataset");
+  const selection = source || (state.scope === "lodo" ? "Lote de cohortes · LODO binario" : "Elegir dataset");
+  $("examples-summary").textContent = state.exampleSelection.startsWith("expanded:") ? selection + " · Ampliado" : selection;
 
   const cohort = state.cohorts.get(state.scope);
   const canCompare = state.scope === "lodo"
@@ -768,6 +789,7 @@ function showControls() {
     : internal ? state.mode === "derived" && Object.values(cohort.internal).every(ready)
       : cohort && Object.values(cohort.lodo).every(ready);
   $("compare-choice").hidden = (!canCompare && !state.pair) || state.baseline;
+  $("compare-default").hidden = internal || $("compare-choice").hidden || state.pair;
   $("compare-models").disabled = busy;
   $("compare-models").checked = state.pair;
   $("compare-label").textContent = internal ? "Comparar con el entrenado en binario" : "Comparar con y sin aumento de escala";
@@ -826,6 +848,7 @@ function showFeedback(message = "", issues = [], ok = false) {
 }
 
 function resetViewFeedback() {
+  state.page = 0;
   state.progress = null;
   state.filterStatus = "all";
   state.filterSource = "all";
@@ -847,6 +870,7 @@ function resetBatch() {
   state.rows = [];
   state.active = null;
   state.scope = null;
+  state.exampleSelection = "";
   state.mode = "binary";
   state.pair = false;
   state.baseline = false;
@@ -856,6 +880,7 @@ function resetBatch() {
 }
 
 function setScope(scope, rows, active = rows[0]?.id) {
+  if (scope === "local") state.exampleSelection = "";
   state.scope = scope;
   state.rows = rows;
   state.active = active ?? null;
@@ -868,9 +893,12 @@ function setScope(scope, rows, active = rows[0]?.id) {
   render();
 }
 
-function loadExamples(scope) {
-  if (state.scope === scope && state.rows.length) return;
-  const entries = state.examples.filter((entry) => scope === "lodo" || entry.dataset_id === scope);
+function loadExamples(scope, cohortIds = null) {
+  const selection = cohortIds ? "expanded:" + cohortIds.join(",") : "quick:" + scope;
+  if (state.scope === scope && state.exampleSelection === selection && state.rows.length) return;
+  const entries = cohortIds
+    ? state.expandedExamples.filter((entry) => cohortIds.includes(entry.dataset_id))
+    : state.examples.filter((entry) => scope === "lodo" || entry.dataset_id === scope);
   const rows = entries.map((entry) => {
     if (!state.exampleCache.has(entry.id)) {
       state.exampleCache.set(entry.id, {
@@ -881,6 +909,7 @@ function loadExamples(scope) {
     }
     return state.exampleCache.get(entry.id);
   });
+  state.exampleSelection = selection;
   setScope(scope, rows);
 }
 
@@ -952,6 +981,7 @@ async function runRows(targetRows, trigger) {
   showTable();
   showCase();
   showSummary();
+  let lastMetricsUpdate = -Infinity;
   try {
     for (const row of targetRows) {
       if (controller.signal.aborted) break;
@@ -964,7 +994,10 @@ async function runRows(targetRows, trigger) {
       state.progress.done++;
       showRunRow(row);
       showSummary();
-      showEvaluation();
+      if (performance.now() - lastMetricsUpdate >= 500) {
+        showEvaluation();
+        lastMetricsUpdate = performance.now();
+      }
     }
   } finally {
     const restoreFocus = document.activeElement === cancel;
@@ -1102,6 +1135,59 @@ function populateExampleDatasets() {
   panel.hidden = !options.length;
 }
 
+function expandedChoices() {
+  return [...$("expanded-cohorts").querySelectorAll("input")];
+}
+
+function updateExpandedChoice() {
+  const options = expandedChoices();
+  const selected = options.filter((input) => input.checked);
+  const all = $("expanded-all");
+  all.checked = options.length > 0 && selected.length === options.length;
+  all.indeterminate = selected.length > 0 && !all.checked;
+  const count = selected.reduce((total, input) => total + Number(input.dataset.count), 0);
+  const load = $("load-expanded");
+  load.disabled = !count || state.running || state.importing;
+  load.textContent = count ? `Cargar lote ampliado (${count})` : "Cargar lote ampliado";
+}
+
+function populateExpandedChoices() {
+  $("quick-size").textContent = `Muestra rápida (${state.examples.length})`;
+  const counts = new Map();
+  for (const entry of state.expandedExamples) {
+    counts.set(entry.dataset_id, (counts.get(entry.dataset_id) || 0) + 1);
+  }
+  for (const { id, source } of state.cohorts.values()) {
+    if (!counts.has(id)) continue;
+    const label = node("label", "", "expanded-cohort");
+    const input = node("input");
+    input.type = "checkbox";
+    input.value = id;
+    input.dataset.count = counts.get(id);
+    label.append(input, node("span", `${source} (${counts.get(id)})`));
+    $("expanded-cohorts").append(label);
+  }
+}
+
+for (const input of document.querySelectorAll('input[name="example-size"]')) {
+  input.addEventListener("change", () => {
+    $("example-datasets").hidden = input.value === "expanded";
+    $("expanded-options").hidden = input.value !== "expanded";
+  });
+}
+$("expanded-cohorts").addEventListener("change", updateExpandedChoice);
+$("expanded-all").addEventListener("change", (event) => {
+  for (const input of expandedChoices()) input.checked = event.target.checked;
+  updateExpandedChoice();
+});
+$("load-expanded").addEventListener("click", () => {
+  const ids = expandedChoices().filter((input) => input.checked).map((input) => input.value);
+  if (!ids.length || state.running || state.importing) return;
+  loadExamples(ids.length === 1 ? ids[0] : "lodo", ids);
+  $("example-options").open = false;
+  $("examples-summary").focus({ preventScroll: true });
+});
+
 function exportResultsCsv() {
   const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
   const lines = [[
@@ -1210,12 +1296,21 @@ $("filter-pills").addEventListener("click", (event) => {
   const btn = event.target.closest(".filter-pill");
   if (!btn) return;
   state.filterStatus = btn.dataset.filter;
+  state.page = 0;
   showTable();
 });
 $("filter-source").addEventListener("change", (event) => {
   state.filterSource = event.target.value;
+  state.page = 0;
   showTable();
 });
+for (const [id, delta] of [["batch-prev", -1], ["batch-next", 1]]) {
+  $(id).addEventListener("click", () => {
+    state.page += delta;
+    showTable();
+    if ($(id).disabled) $(delta < 0 ? "batch-next" : "batch-prev").focus();
+  });
+}
 $("clear").addEventListener("click", () => {
   resetBatch();
   render();
@@ -1232,11 +1327,12 @@ async function init() {
   try {
     const response = await fetch("/api/catalog");
     if (!response.ok) throw new Error("Catálogo no disponible");
-    const { models, evaluation, examples, example_issues: issues } = await response.json();
+    const { models, evaluation, examples, expanded_examples: expanded = [], example_issues: issues } = await response.json();
     state.models = new Map(models.map((model) => [model.id, model]));
     state.cohorts = new Map(evaluation.cohorts.map((entry) => [entry.id, entry]));
     state.lodoSeed = evaluation.lodo_seed;
     state.examples = examples.filter((entry) => state.cohorts.has(entry.dataset_id));
+    state.expandedExamples = expanded.filter((entry) => state.cohorts.has(entry.dataset_id));
     if (issues.length) {
       $("catalog-alert").textContent = issues.join(" ");
       $("catalog-alert").hidden = false;
@@ -1251,6 +1347,7 @@ async function init() {
       modelSelect.add(option);
     }
     populateExampleDatasets();
+    populateExpandedChoices();
     state.catalogReady = true;
   } catch {
     $("model-status").textContent = "No se pudo cargar el catálogo de evaluación.";

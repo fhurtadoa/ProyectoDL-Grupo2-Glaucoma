@@ -3,6 +3,7 @@ import json
 import logging
 import unicodedata
 from collections import Counter, defaultdict
+from hashlib import sha256
 from io import StringIO
 
 from .images import MAX_IMAGE_BYTES, decode
@@ -20,14 +21,26 @@ def normalized(value):
     return unicodedata.normalize("NFC", value.strip()).casefold()
 
 
-def load_examples(manifest=DEMO / "examples.json", *, evaluation=None):
+def load_examples(manifest=DEMO / "examples.json", *, evaluation=None, expanded=False):
     examples, issues = {}, []
     try:
         entries = json.loads(manifest.read_text(encoding="utf-8"))
-        counts = Counter(entry["id"] for entry in entries)
         if evaluation is None:
             evaluation = json.loads((DEMO / "models.json").read_text(encoding="utf-8"))["evaluation"]
         cohorts = {cohort["source"]: cohort for cohort in evaluation["cohorts"]}
+        if expanded:
+            quick_ids = {entry["path"]: entry["id"] for entry in entries}
+            entries = []
+            for cohort in cohorts.values():
+                with (DEMO / "lotes" / f"{cohort['id']}.csv").open(encoding="utf-8-sig", newline="") as stream:
+                    for row in csv.DictReader(stream):
+                        if (row["dataset"], row["particion"]) != (cohort["collection"], cohort["split"]):
+                            raise ValueError("El manifiesto ampliado contiene una cohorte o partición incorrecta.")
+                        path = row["ruta"]
+                        identifier = quick_ids.get(path) or "lote-" + sha256(path.encode("utf-8")).hexdigest()[:24]
+                        entries.append({"id": identifier, "path": path, "source": cohort["source"],
+                                        "level": row["nivel"], "label": row["etiqueta"]})
+        counts = Counter(entry["id"] for entry in entries)
         audited = defaultdict(list)
         audit_path = repository_path("utilidades/dataset_auditado.csv")
         with audit_path.open(encoding="utf-8-sig", newline="") as stream:
@@ -49,7 +62,7 @@ def load_examples(manifest=DEMO / "examples.json", *, evaluation=None):
             if counts[identifier] != 1 or not identifier.isascii() or not identifier.replace("-", "").isalnum():
                 raise ValueError("Identificador de ejemplo inválido o duplicado.")
             path = repository_path(entry["path"])
-            evidence = repository_path(entry["evidence"])
+            evidence = audit_path if expanded else repository_path(entry["evidence"])
             if entry["label"] not in CLASSES[entry["level"]]:
                 raise ValueError("La etiqueta no corresponde a su nivel.")
             cohort = cohorts[entry["source"]]
@@ -75,8 +88,12 @@ def load_examples(manifest=DEMO / "examples.json", *, evaluation=None):
                     annotations[evidence] = by_path
             if evidence != audit_path and annotations[evidence].get(entry["path"]) != [entry["label"]]:
                 raise ValueError("La etiqueta del manifiesto no concuerda con su fuente.")
-            with path.open("rb") as stream:
-                decode(stream.read(MAX_IMAGE_BYTES + 1))
+            if expanded:
+                if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
+                    raise ValueError("Archivo ausente o demasiado grande.")
+            else:
+                with path.open("rb") as stream:
+                    decode(stream.read(MAX_IMAGE_BYTES + 1))
             examples[identifier] = {
                 "path": path,
                 "public": {

@@ -38,6 +38,10 @@ Si falta un peso, la interfaz indica qué análisis queda indisponible. En una c
 
 ## Ejemplos precargados por dataset
 
+En **Elegir dataset** puedes cambiar entre **Muestra rápida (24)** y **Lote ampliado**. El ampliado permite marcar una o varias cohortes y cargar hasta 1.445 casos auditados. Una cohorte de Moondream por sí sola ofrece las tareas del Exp. 04. La selección de dos o más cohortes usa LODO binario con el fold de cada una. La tabla se pagina de 24 en 24. Ejecutar y exportar abarcan el lote activo. Puedes cancelar y continuar con los casos pendientes.
+
+Los [manifiestos del lote ampliado](lotes/) apuntan a las retinografías del repositorio e indican su dataset, etiqueta, nivel y partición. Los 95 casos de Moondream pertenecen al test auditado. Las tres cohortes externas aportan 1.350 casos.
+
 La demo incluye **24 retinografías precargadas (6 por cada cohorte)** verificadas en [metadata.csv](../data/RIM_ONE_DL/metadata.csv) y [dataset_auditado.csv](../utilidades/dataset_auditado.csv):
 
 - **RIM-ONE DL (6):** 3 Sano, 3 Glaucoma (cohorte externa papilar recortada).

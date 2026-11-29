@@ -59,17 +59,24 @@ export function confusionMatrix(cases, task) {
 }
 
 function computeAuroc(pairs) {
-  const positives = pairs.filter((item) => item.y === 1 && item.score != null);
-  const negatives = pairs.filter((item) => item.y === 0 && item.score != null);
-  if (!positives.length || !negatives.length) return null;
+  const ranked = pairs.filter(({ score }) => Number.isFinite(score)).sort((a, b) => a.score - b.score);
+  let positives = 0;
+  let negatives = 0;
   let wins = 0;
-  for (const pos of positives) {
-    for (const neg of negatives) {
-      if (pos.score > neg.score) wins += 1;
-      else if (pos.score === neg.score) wins += 0.5;
+  for (let i = 0; i < ranked.length;) {
+    const score = ranked[i].score;
+    let tiedPositives = 0;
+    let tiedNegatives = 0;
+    while (i < ranked.length && ranked[i].score === score) {
+      if (ranked[i].y === 1) tiedPositives++;
+      else tiedNegatives++;
+      i++;
     }
+    wins += tiedPositives * (negatives + tiedNegatives / 2);
+    positives += tiedPositives;
+    negatives += tiedNegatives;
   }
-  return wins / (positives.length * negatives.length);
+  return positives && negatives ? wins / (positives * negatives) : null;
 }
 
 export function binaryMetrics(cases, task) {
