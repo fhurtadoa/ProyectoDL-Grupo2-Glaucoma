@@ -1,0 +1,7 @@
+id,Arquitectura,Particion,Mejor_epoca,F1_macro_3c,Recall_Enfermo_pct,Espec_Sano_pct,FP,FN,AUROC_3a2
+resnet18,ResNet-18,val,7,0.693,83.3,86.8,7,9,0.9361
+resnet18,ResNet-18,test,7,0.626,87.0,89.8,5,6,0.949
+mobilenet_v3_large,MobileNet-V3-Large,val,6,0.6944,88.9,79.2,11,6,0.8955
+mobilenet_v3_large,MobileNet-V3-Large,test,6,0.701,97.8,75.5,12,1,0.9077
+convnext_tiny,ConvNeXt-Tiny,val,4,0.7366,87.0,83.0,9,7,0.9462
+convnext_tiny,ConvNeXt-Tiny,test,4,0.5641,91.3,79.6,10,4,0.9428

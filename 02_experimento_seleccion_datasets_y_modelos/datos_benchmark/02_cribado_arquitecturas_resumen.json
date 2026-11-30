@@ -1,0 +1,18 @@
+{
+  "dataset": "utilidades/dataset_auditado.csv (2056 imagenes, 0 fuga)",
+  "train_val_test_moondream": [
+    504,
+    107,
+    95
+  ],
+  "external_blind_cohorts": {
+    "ACRIMA": 703,
+    "RIM-ONE DL": 447,
+    "EyePACS REAL": 200
+  },
+  "top3": [
+    "resnet18",
+    "mobilenet_v3_large",
+    "convnext_tiny"
+  ]
+}

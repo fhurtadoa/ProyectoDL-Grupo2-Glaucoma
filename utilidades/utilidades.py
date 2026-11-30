@@ -462,3 +462,31 @@ def mostrar_errores(df: pd.DataFrame, y, pred, etiquetas: list, root: Path, titu
         ax.axis("off")
     fig.suptitle(f"{titulo} · {len(err)} errores de {len(df)}")
     plt.show()
+
+
+def preparar_entorno_colab(drive_subdir: str = "ProyectoDL-Glaucoma-Salidas"):
+    """En Google Colab monta Drive y retorna la carpeta de salida; en local retorna None."""
+    import sys
+    if "google.colab" not in sys.modules:
+        return None
+    from google.colab import drive
+    if not Path("/content/drive/MyDrive").exists():
+        drive.mount("/content/drive")
+    out = Path("/content/drive/MyDrive") / drive_subdir
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def respaldar_en_drive(origen: Path, drive_out, subcarpeta: str, exts=(".csv", ".json", ".png", ".pt")):
+    """Copia salidas (.csv, .json, .png, .pt) hacia Google Drive cuando se ejecuta en Colab."""
+    if drive_out is None or not Path(origen).exists():
+        return
+    import shutil
+    dst = Path(drive_out) / subcarpeta
+    dst.mkdir(parents=True, exist_ok=True)
+    copiados = 0
+    for f in Path(origen).iterdir():
+        if f.is_file() and f.suffix.lower() in exts:
+            shutil.copy2(f, dst / f.name)
+            copiados += 1
+    print(f"Respaldo en Drive ({dst}): {copiados} archivos copiados.")
