@@ -34,50 +34,20 @@
     <div class="workspace">
       <aside class="card controls" aria-labelledby="controls-heading">
         <h2 id="controls-heading">Preparar análisis</h2>
-        <details class="example-options" id="example-options" hidden>
-          <summary id="examples-summary">Elegir dataset</summary>
-          <fieldset class="mode-field example-size">
-            <legend>Tamaño del lote</legend>
-            <div class="mode-switch">
-              <label><input type="radio" name="example-size" value="quick" checked><span id="quick-size">Muestra rápida</span></label>
-              <label><input type="radio" name="example-size" value="expanded" id="expanded-size"><span>Lote ampliado</span></label>
-            </div>
-          </fieldset>
-          <div id="example-datasets" class="example-datasets" role="group" aria-label="Elegir dataset"></div>
-          <div id="expanded-options" hidden>
-            <p class="fine">Elige una o varias cohortes. El lote ampliado tarda más en procesarse y puedes detenerlo en cualquier momento.</p>
-            <label class="expanded-cohort"><input type="checkbox" id="expanded-all"><span>Todas las cohortes</span></label>
-            <div id="expanded-cohorts" role="group" aria-label="Cohortes del lote ampliado"></div>
-            <button type="button" class="button secondary" id="load-expanded" disabled>Cargar lote ampliado</button>
-          </div>
-        </details>
-        <p id="input-feedback" class="fine control-note" role="status"></p>
-        <div class="section-divider"></div>
-        <button type="button" class="button quiet" id="view-local" hidden>Ver archivos locales</button>
-        <button type="button" id="dropzone" class="dropzone">
-          <span class="upload-icon" aria-hidden="true">+</span>
-          <strong>Agregar archivos</strong>
-          <small>Arrastra o elige JPEG, PNG o WebP · hasta 18 MiB</small>
-        </button>
-        <input type="file" id="images" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple hidden>
-        <div class="section-divider"></div>
-        <fieldset class="mode-field" id="task-choice" hidden>
-          <legend>Tarea de evaluación</legend>
+        <fieldset class="mode-field" id="top3-exp-choice">
+          <legend>Experimento a demostrar</legend>
           <div class="mode-switch">
-            <label><input type="radio" name="mode" value="ternary" checked><span>Trinaria</span></label>
-            <label><input type="radio" name="mode" value="derived"><span>Binaria derivada</span></label>
+            <label><input type="radio" name="top3-exp" value="lodo" checked><span>LODO: Base vs. Aumento</span></label>
+            <label><input type="radio" name="top3-exp" value="stages"><span>Estadios: 2→2 vs. 3→2</span></label>
           </div>
         </fieldset>
-        <div id="model-choice" hidden>
-          <label class="field-label" for="model">Modelo exploratorio</label>
-          <select id="model" aria-describedby="model-status" disabled></select>
-        </div>
-        <p class="model-status" id="model-status" role="status">Verificando modelos locales…</p>
-        <label class="compare-choice" id="compare-choice" hidden>
-          <input type="checkbox" id="compare-models" aria-describedby="compare-default"><span id="compare-label"></span>
-        </label>
-        <p class="fine control-note" id="compare-default" hidden>Con la casilla desmarcada se ejecuta solo el modelo entrenado con aumento de escala.</p>
-        <button type="button" class="button quiet" id="use-baseline" hidden>Usar variante Base</button>
+        <fieldset class="mode-field example-size" id="size-choice" hidden>
+          <div class="mode-switch">
+            <label><input type="radio" name="sample-size" value="quick" checked><span id="quick-size">Muestra rápida (24)</span></label>
+            <label><input type="radio" name="sample-size" value="full"><span id="full-size">Dataset completo</span></label>
+          </div>
+        </fieldset>
+        <p id="input-feedback" class="fine control-note" role="status"></p>
         <div class="run-actions">
           <button type="button" class="button primary" id="run" disabled>Ejecutar análisis</button>
           <button type="button" class="button danger" id="cancel-run" hidden>Cancelar</button>
@@ -87,6 +57,39 @@
           <span class="progress-label" id="progress-label" aria-hidden="true"></span>
         </div>
         <p id="run-feedback" class="fine control-note" role="status"></p>
+        <p class="model-status" id="model-status" role="status">Verificando modelos locales…</p>
+        <p class="fine control-note" id="compare-default">LODO usa MobileNet-V3-Large (#1 del cribado); Estadios usa EfficientNet-V2-S (mejor en 3→2).</p>
+
+        <details class="example-options" id="upload-details">
+          <summary>Probar con imágenes propias</summary>
+          <button type="button" class="button quiet" id="view-local" hidden>Ver archivos locales</button>
+          <button type="button" id="dropzone" class="dropzone">
+            <span class="upload-icon" aria-hidden="true">+</span>
+            <strong>Agregar archivos (máx. 12)</strong>
+            <small>Arrastra o elige JPEG, PNG o WebP · hasta 18 MiB</small>
+          </button>
+          <input type="file" id="images" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple hidden>
+          <div id="model-choice" hidden>
+            <label class="field-label" for="model">Modelo exploratorio</label>
+            <select id="model" aria-describedby="model-status" disabled></select>
+          </div>
+        </details>
+
+        <!-- Controles legacy ocultos para compatibilidad -->
+        <details class="example-options" id="example-options" hidden>
+          <summary id="examples-summary">Elegir dataset</summary>
+          <input type="radio" name="example-size" value="quick" checked>
+          <input type="radio" name="example-size" value="expanded" id="expanded-size">
+          <div id="example-datasets"></div>
+          <div id="expanded-options" hidden>
+            <input type="checkbox" id="expanded-all">
+            <div id="expanded-cohorts"></div>
+            <button type="button" id="load-expanded" disabled>Cargar</button>
+          </div>
+        </details>
+        <fieldset id="task-choice" hidden><input type="radio" name="mode" value="ternary" checked><input type="radio" name="mode" value="derived"></fieldset>
+        <label id="compare-choice" hidden><input type="checkbox" id="compare-models"><span id="compare-label"></span></label>
+        <button type="button" id="use-baseline" hidden></button>
       </aside>
 
       <section class="card image-card" aria-labelledby="viewer-heading">
@@ -179,6 +182,16 @@ U002,trinario,Temprano</pre>
       <h2 id="metrics-heading">Evaluación del lote</h2>
       <p id="metrics-empty" class="fine control-note">Las métricas y matrices aparecen al evaluar imágenes con referencia.</p>
       <div id="live-evaluation" hidden>
+        <div class="threshold-bar" id="threshold-bar">
+          <span class="field-label">Regla de umbral (en vivo):</span>
+          <div class="filter-pills" role="group" aria-label="Regla de umbral operativo">
+            <button type="button" class="filter-pill threshold-pill" data-rule="cons" aria-pressed="true">Esp. val ≥ 0,95</button>
+            <button type="button" class="filter-pill threshold-pill" data-rule="youden" aria-pressed="false">Youden (val)</button>
+            <button type="button" class="filter-pill threshold-pill" data-rule="half" aria-pressed="false">τ = 0,50</button>
+          </div>
+          <div id="eval-cohort-bar" hidden></div>
+        </div>
+        <div id="top3-evaluation" class="top3-evaluation" hidden></div>
         <section class="confusion global-confusion" id="global-confusion" aria-labelledby="global-confusion-heading" hidden>
           <h3 id="global-confusion-heading">Matriz de confusión global</h3>
           <p>Conteos de las cohortes del lote LODO. Filas de referencia y columnas de predicción.</p>
@@ -201,27 +214,36 @@ U002,trinario,Temprano</pre>
         </section>
       </div>
       <details class="metrics-benchmark">
-        <summary>Referencia completa del estudio LODO en el artículo (2 056 imágenes · media de 3 semillas)</summary>
+        <summary>Referencia completa del estudio LODO en el artículo (Top-3 familias · 2 056 imágenes · media de 3 semillas)</summary>
         <div class="table-wrap" role="region" aria-label="Referencia del estudio LODO" tabindex="0">
           <table class="metrics-table">
             <thead>
               <tr>
-                <th scope="col">Cohorte reservada (ciega)</th>
+                <th scope="col">Arquitectura</th>
+                <th scope="col">Cohorte reservada (LODO)</th>
                 <th scope="col">n</th>
                 <th scope="col">Base · F1</th>
                 <th scope="col">Base · AUROC</th>
                 <th scope="col">Base · TFN</th>
-                <th scope="col">Con aumento · F1</th>
-                <th scope="col">Con aumento · AUROC</th>
-                <th scope="col">Con aumento · TFN</th>
-                <th scope="col">Δ F1 / Δ AUROC</th>
+                <th scope="col">Con aum. · F1</th>
+                <th scope="col">Con aum. · AUROC</th>
+                <th scope="col">Con aum. · TFN</th>
+                <th scope="col">Δ Ensamble (F1 / AUROC)</th>
               </tr>
             </thead>
             <tbody>
-              <tr><td>EyePACS</td><td>200</td><td>0,343</td><td>0,655</td><td>99,0 %</td><td>0,618</td><td>0,809</td><td>64,7 %</td><td class="delta-up">+27,5 / +15,4 pp</td></tr>
-              <tr><td>Moondream Staged</td><td>706</td><td>0,519</td><td>0,556</td><td>48,6 %</td><td>0,580</td><td>0,605</td><td>39,6 %</td><td class="delta-up">+6,1 / +4,8 pp</td></tr>
-              <tr><td>ACRIMA</td><td>703</td><td>0,625</td><td>0,686</td><td>47,3 %</td><td>0,628</td><td>0,730</td><td>52,5 %</td><td class="delta-up">+0,3 / +4,4 pp</td></tr>
-              <tr><td>RIM-ONE DL</td><td>447</td><td>0,484</td><td>0,671</td><td>11,1 %</td><td>0,485</td><td>0,677</td><td>7,2 %</td><td class="delta-up">+0,1 / +0,6 pp</td></tr>
+              <tr><td>MobileNet-V3-Large</td><td>EyePACS REAL</td><td>200</td><td>0,437</td><td>0,560</td><td>85,7 %</td><td>0,498</td><td>0,681</td><td>80,3 %</td><td class="delta-up">+9,8 / +10,8 pp</td></tr>
+              <tr><td>MobileNet-V3-Large</td><td>Moondream Staged</td><td>706</td><td>0,504</td><td>0,506</td><td>71,2 %</td><td>0,523</td><td>0,561</td><td>69,5 %</td><td class="delta-up">+4,8 / +5,9 pp</td></tr>
+              <tr><td>MobileNet-V3-Large</td><td>ACRIMA</td><td>703</td><td>0,592</td><td>0,661</td><td>61,5 %</td><td>0,637</td><td>0,729</td><td>54,3 %</td><td class="delta-up">+4,2 / +7,2 pp</td></tr>
+              <tr><td>MobileNet-V3-Large</td><td>RIM-ONE DL</td><td>447</td><td>0,684</td><td>0,758</td><td>41,4 %</td><td>0,647</td><td>0,765</td><td>20,2 %</td><td>−0,6 / +1,3 pp</td></tr>
+              <tr><td>EfficientNet-V2-S</td><td>EyePACS REAL</td><td>200</td><td>0,341</td><td>0,601</td><td>99,3 %</td><td>0,450</td><td>0,748</td><td>87,7 %</td><td class="delta-up">+6,1 / +15,0 pp</td></tr>
+              <tr><td>EfficientNet-V2-S</td><td>Moondream Staged</td><td>706</td><td>0,499</td><td>0,536</td><td>74,2 %</td><td>0,557</td><td>0,594</td><td>62,6 %</td><td class="delta-up">+4,8 / +6,5 pp</td></tr>
+              <tr><td>EfficientNet-V2-S</td><td>ACRIMA</td><td>703</td><td>0,537</td><td>0,651</td><td>67,9 %</td><td>0,614</td><td>0,677</td><td>55,2 %</td><td class="delta-up">+8,1 / +2,7 pp</td></tr>
+              <tr><td>EfficientNet-V2-S</td><td>RIM-ONE DL</td><td>447</td><td>0,633</td><td>0,700</td><td>40,1 %</td><td>0,541</td><td>0,735</td><td>7,6 %</td><td>−7,5 / +4,5 pp</td></tr>
+              <tr><td>ResNet-18</td><td>EyePACS REAL</td><td>200</td><td>0,331</td><td>0,589</td><td>100,0 %</td><td>0,475</td><td>0,705</td><td>83,0 %</td><td class="delta-up">+10,8 / +12,6 pp</td></tr>
+              <tr><td>ResNet-18</td><td>Moondream Staged</td><td>706</td><td>0,498</td><td>0,544</td><td>73,3 %</td><td>0,539</td><td>0,560</td><td>51,5 %</td><td class="delta-up">+5,3 / +1,8 pp</td></tr>
+              <tr><td>ResNet-18</td><td>ACRIMA</td><td>703</td><td>0,611</td><td>0,669</td><td>47,9 %</td><td>0,585</td><td>0,659</td><td>56,5 %</td><td>−4,0 / −0,2 pp</td></tr>
+              <tr><td>ResNet-18</td><td>RIM-ONE DL</td><td>447</td><td>0,595</td><td>0,691</td><td>27,0 %</td><td>0,560</td><td>0,761</td><td>7,0 %</td><td>−6,8 / +7,1 pp</td></tr>
             </tbody>
           </table>
         </div>

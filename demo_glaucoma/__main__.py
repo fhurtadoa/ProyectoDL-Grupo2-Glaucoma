@@ -5,7 +5,7 @@ import logging
 from flask import Flask, abort, jsonify, request, send_file
 
 from .images import InvalidImage, MAX_IMAGE_BYTES, decode
-from .inference import Engine
+from .inference import Engine, analyze_image
 from .references import import_labels, load_examples
 
 LOGGER = logging.getLogger(__name__)
@@ -23,6 +23,7 @@ def create_app(engine=None, example_catalog=None):
     examples, example_issues = example_catalog if example_catalog is not None else load_examples(evaluation=evaluation)
     expanded, expanded_issues = load_examples(evaluation=evaluation, expanded=True) if example_catalog is None else ({}, [])
     available_examples = {**expanded, **examples}
+    decoded_cache = {}
 
     @app.after_request
     def local_response(response):
@@ -69,15 +70,33 @@ def create_app(engine=None, example_catalog=None):
             return jsonify(status="error", model_id=model_id,
                            message=entry.get("message", "Modelo desconocido.")), 409
         if "example_id" in request.args:
-            entry = available_examples.get(request.args["example_id"])
+            ex_id = request.args["example_id"]
+            entry = available_examples.get(ex_id)
             if entry is None:
                 return jsonify(status="error", model_id=model_id, message="Ejemplo desconocido."), 404
+            if ex_id in decoded_cache:
+                diag, prep_tensor = decoded_cache[ex_id]
+                return jsonify(engine.predict(model_id, None, diagnostics=diag, prepared_inputs=prep_tensor))
             try:
                 with entry["path"].open("rb") as stream:
                     data = stream.read(MAX_IMAGE_BYTES + 1)
             except OSError:
                 return jsonify(status="error", model_id=model_id,
                                message="El archivo del ejemplo no está disponible."), 404
+            try:
+                img = decode(data)
+                diag = analyze_image(img)
+                _, transform, _ = engine.models[model_id]
+                prep_tensor = transform(img).unsqueeze(0)
+                if len(decoded_cache) < 64:
+                    decoded_cache[ex_id] = (diag, prep_tensor)
+                return jsonify(engine.predict(model_id, None, diagnostics=diag, prepared_inputs=prep_tensor))
+            except InvalidImage as error:
+                return jsonify(status="error", model_id=model_id, message=str(error)), 422
+            except Exception:
+                LOGGER.exception("Falló la inferencia con %s", model_id)
+                return jsonify(status="error", model_id=model_id,
+                               message="Falló la inferencia. Revisa la terminal."), 500
         else:
             data = request.stream.read(MAX_IMAGE_BYTES + 1)
             if not data:
@@ -90,6 +109,42 @@ def create_app(engine=None, example_catalog=None):
             LOGGER.exception("Falló la inferencia con %s", model_id)
             return jsonify(status="error", model_id=model_id,
                            message="Falló la inferencia. Revisa la terminal."), 500
+
+    @app.post("/api/predict_batch")
+    def predict_batch():
+        payload = request.get_json(silent=True)
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return jsonify(message="Solicitud batch inválida."), 400
+        out = []
+        for item in items:
+            ex_id = item.get("example_id")
+            model_ids = item.get("model_ids") or []
+            entry = available_examples.get(ex_id)
+            if entry is None:
+                for mid in model_ids:
+                    out.append({"example_id": ex_id, "model_id": mid, "result": {"status": "error", "model_id": mid, "message": "Ejemplo desconocido."}})
+                continue
+            if ex_id not in decoded_cache:
+                try:
+                    img = decode(entry["path"].read_bytes())
+                    diag = analyze_image(img)
+                    _, transform, _ = engine.models[model_ids[0]]
+                    prep_tensor = transform(img).unsqueeze(0)
+                    if len(decoded_cache) < 64:
+                        decoded_cache[ex_id] = (diag, prep_tensor)
+                except Exception as exc:
+                    for mid in model_ids:
+                        out.append({"example_id": ex_id, "model_id": mid, "result": {"status": "error", "model_id": mid, "message": str(exc)}})
+                    continue
+            diag, prep_tensor = decoded_cache[ex_id]
+            for mid in model_ids:
+                if mid not in engine.models:
+                    out.append({"example_id": ex_id, "model_id": mid, "result": {"status": "error", "model_id": mid, "message": "Modelo no disponible."}})
+                else:
+                    res = engine.predict(mid, None, diagnostics=diag, prepared_inputs=prep_tensor)
+                    out.append({"example_id": ex_id, "model_id": mid, "result": res})
+        return jsonify(results=out)
 
     @app.post("/api/labels")
     def labels():
@@ -119,4 +174,4 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    create_app(Engine(device=args.device)).run(host="127.0.0.1", port=args.port, debug=False)
+    create_app(Engine(device=args.device)).run(host="127.0.0.1", port=args.port, debug=False, threaded=True)

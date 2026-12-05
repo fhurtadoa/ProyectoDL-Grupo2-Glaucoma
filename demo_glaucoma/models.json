@@ -1,7 +1,7 @@
 {
   "defaults": {
-    "binary": "lodo-sin-rim-aumento",
-    "ternary": "exp04-trinario-estandar"
+    "binary": "lodo-mobilenet-sin-eyepacs-aumento",
+    "ternary": "exp43-efficientnet-3c"
   },
   "evaluation": {
     "cohorts": [
@@ -11,7 +11,19 @@
         "collection": "RIM-ONE DL",
         "split": "externo",
         "reference_level": "binary",
-        "lodo": { "model": "lodo-sin-rim-aumento", "baseline": "lodo-sin-rim-base" }
+        "lodo": {
+          "model": "lodo-mobilenet-sin-rim-aumento",
+          "baseline": "lodo-mobilenet-sin-rim-base"
+        },
+        "lodo_top3": [
+          {
+            "arch": "mobilenet_v3_large",
+            "label": "MobileNet-V3-Large",
+            "family": "Móvil / Ligera",
+            "aumento": "lodo-mobilenet-sin-rim-aumento",
+            "base": "lodo-mobilenet-sin-rim-base"
+          }
+        ]
       },
       {
         "id": "acrima",
@@ -19,7 +31,19 @@
         "collection": "ACRIMA",
         "split": "externo",
         "reference_level": "binary",
-        "lodo": { "model": "lodo-sin-acrima-aumento", "baseline": "lodo-sin-acrima-base" }
+        "lodo": {
+          "model": "lodo-mobilenet-sin-acrima-aumento",
+          "baseline": "lodo-mobilenet-sin-acrima-base"
+        },
+        "lodo_top3": [
+          {
+            "arch": "mobilenet_v3_large",
+            "label": "MobileNet-V3-Large",
+            "family": "Móvil / Ligera",
+            "aumento": "lodo-mobilenet-sin-acrima-aumento",
+            "base": "lodo-mobilenet-sin-acrima-base"
+          }
+        ]
       },
       {
         "id": "eyepacs",
@@ -27,7 +51,19 @@
         "collection": "EyePACS REAL",
         "split": "externo",
         "reference_level": "binary",
-        "lodo": { "model": "lodo-sin-eyepacs-aumento", "baseline": "lodo-sin-eyepacs-base" }
+        "lodo": {
+          "model": "lodo-mobilenet-sin-eyepacs-aumento",
+          "baseline": "lodo-mobilenet-sin-eyepacs-base"
+        },
+        "lodo_top3": [
+          {
+            "arch": "mobilenet_v3_large",
+            "label": "MobileNet-V3-Large",
+            "family": "Móvil / Ligera",
+            "aumento": "lodo-mobilenet-sin-eyepacs-aumento",
+            "base": "lodo-mobilenet-sin-eyepacs-base"
+          }
+        ]
       },
       {
         "id": "moondream",
@@ -35,138 +71,262 @@
         "collection": "Moondream Staged",
         "split": "test",
         "reference_level": "ternary",
-        "lodo": { "model": "lodo-sin-moondream-aumento", "baseline": "lodo-sin-moondream-base" },
-        "internal": { "model": "exp04-trinario-estandar", "binary_comparator": "exp04-binario-estandar" }
+        "lodo": {
+          "model": "lodo-mobilenet-sin-moondream-aumento",
+          "baseline": "lodo-mobilenet-sin-moondream-base"
+        },
+        "lodo_top3": [
+          {
+            "arch": "mobilenet_v3_large",
+            "label": "MobileNet-V3-Large",
+            "family": "Móvil / Ligera",
+            "aumento": "lodo-mobilenet-sin-moondream-aumento",
+            "base": "lodo-mobilenet-sin-moondream-base"
+          }
+        ],
+        "internal": {
+          "model": "exp43-efficientnet-3c",
+          "binary_comparator": "exp43-efficientnet-2c"
+        }
       }
     ],
-    "local_models": ["exp04-binario-estandar", "exp04-trinario-estandar"],
+    "local_models": [
+      "exp43-efficientnet-3c",
+      "exp43-efficientnet-2c"
+    ],
+    "stages_top3": [
+      {
+        "arch": "efficientnet_v2_s",
+        "label": "EfficientNet-V2-S",
+        "family": "Escalado compuesto",
+        "ternary": "exp43-efficientnet-3c",
+        "binary": "exp43-efficientnet-2c"
+      }
+    ],
     "lodo_seed": 42
   },
   "protocols": {
-    "convnext-eval": {
+    "imagenet-eval": {
       "color": "RGB",
-      "resize": [224, 224],
+      "resize": [
+        224,
+        224
+      ],
       "interpolation": "bilinear",
       "center_crop": null,
-      "mean": [0.485, 0.456, 0.406],
-      "std": [0.229, 0.224, 0.225],
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
       "cuda_autocast": true
     }
   },
   "models": [
     {
-      "id": "lodo-sin-rim-aumento",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin RIM-ONE DL (Aumento escala)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_rim_one_dl_aumento.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.78 }
-    },
-    {
-      "id": "lodo-sin-rim-base",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin RIM-ONE DL (Sin aumento)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_rim_one_dl_base.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.98 }
-    },
-    {
-      "id": "lodo-sin-acrima-aumento",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin ACRIMA (Aumento escala)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_acrima_aumento.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.90 }
-    },
-    {
-      "id": "lodo-sin-acrima-base",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin ACRIMA (Sin aumento)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_acrima_base.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.99 }
-    },
-    {
-      "id": "lodo-sin-eyepacs-aumento",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin EyePACS REAL (Aumento escala)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_eyepacs_real_aumento.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.97 }
-    },
-    {
-      "id": "lodo-sin-eyepacs-base",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin EyePACS REAL (Sin aumento)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_eyepacs_real_base.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.99 }
-    },
-    {
-      "id": "lodo-sin-moondream-aumento",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin Moondream (Aumento escala)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_moondream_staged_aumento.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.36 }
-    },
-    {
-      "id": "lodo-sin-moondream-base",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · LODO sin Moondream (Sin aumento)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_lodo_sin_moondream_staged_base.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.91 }
-    },
-    {
-      "id": "exp04-binario-estandar",
-      "mode": "binary",
-      "name": "ConvNeXt-Tiny · Exp. 04 Moondream (Binario estándar)",
-      "architecture": "convnext_tiny",
-      "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_2c_estandar.pth",
-      "classes": ["normal", "glaucoma"],
-      "protocol": "convnext-eval",
-      "decision": { "kind": "softmax", "threshold": 0.90 }
-    },
-    {
-      "id": "exp04-trinario-estandar",
+      "id": "exp43-efficientnet-3c",
       "mode": "ternary",
-      "name": "ConvNeXt-Tiny · Exp. 04 Moondream (Trinario estándar)",
-      "architecture": "convnext_tiny",
+      "name": "EfficientNet-V2-S · Trinario 3→2 (Moondream)",
+      "architecture": "efficientnet_v2_s",
+      "family": "Escalado compuesto",
       "checkpoint_key": "state_dict",
-      "weights": "modelos/convnext_tiny_3c_estandar.pth",
-      "classes": ["normal", "early", "advanced"],
-      "protocol": "convnext-eval",
+      "weights": "modelos/efficientnet_v2_s_3c_estandar.pth",
+      "classes": [
+        "normal",
+        "early",
+        "advanced"
+      ],
+      "protocol": "imagenet-eval",
       "decision": {
         "kind": "softmax",
-        "binary_threshold": 0.81,
+        "binary_threshold": 0.78,
         "apply_binary_threshold": true
-      }
+      },
+      "summary": "Modelo trinario (EfficientNet-V2-S) entrenado en Moondream; proyecta P(Temprano)+P(Avanzado) con τ=0.78."
+    },
+    {
+      "id": "exp43-efficientnet-2c",
+      "mode": "binary",
+      "name": "EfficientNet-V2-S · Binario directo 2→2 (Moondream)",
+      "architecture": "efficientnet_v2_s",
+      "family": "Escalado compuesto",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/efficientnet_v2_s_2c_estandar.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.93
+      },
+      "summary": "Modelo binario directo (EfficientNet-V2-S) entrenado en Moondream con τ=0.93."
+    },
+    {
+      "id": "lodo-mobilenet-sin-rim-aumento",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin RIM-ONE DL (Con aumento)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_rim_one_dl_aumento.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.87
+      },
+      "youden_threshold": 0.74,
+      "summary": "MobileNet-V3-Large LODO sin RIM-ONE DL (Con aumento); τ(Esp≥0,95)=0.87, τ(Youden)=0.74."
+    },
+    {
+      "id": "lodo-mobilenet-sin-rim-base",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin RIM-ONE DL (Base)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_rim_one_dl_base.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.99
+      },
+      "youden_threshold": 0.89,
+      "summary": "MobileNet-V3-Large LODO sin RIM-ONE DL (Base); τ(Esp≥0,95)=0.99, τ(Youden)=0.89."
+    },
+    {
+      "id": "lodo-mobilenet-sin-acrima-aumento",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin ACRIMA (Con aumento)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_acrima_aumento.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.88
+      },
+      "youden_threshold": 0.5,
+      "summary": "MobileNet-V3-Large LODO sin ACRIMA (Con aumento); τ(Esp≥0,95)=0.88, τ(Youden)=0.50."
+    },
+    {
+      "id": "lodo-mobilenet-sin-acrima-base",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin ACRIMA (Base)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_acrima_base.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.99
+      },
+      "youden_threshold": 0.55,
+      "summary": "MobileNet-V3-Large LODO sin ACRIMA (Base); τ(Esp≥0,95)=0.99, τ(Youden)=0.55."
+    },
+    {
+      "id": "lodo-mobilenet-sin-eyepacs-aumento",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin EyePACS REAL (Con aumento)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_eyepacs_real_aumento.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.83
+      },
+      "youden_threshold": 0.55,
+      "summary": "MobileNet-V3-Large LODO sin EyePACS REAL (Con aumento); τ(Esp≥0,95)=0.83, τ(Youden)=0.55."
+    },
+    {
+      "id": "lodo-mobilenet-sin-eyepacs-base",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin EyePACS REAL (Base)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_eyepacs_real_base.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.98
+      },
+      "youden_threshold": 0.51,
+      "summary": "MobileNet-V3-Large LODO sin EyePACS REAL (Base); τ(Esp≥0,95)=0.98, τ(Youden)=0.51."
+    },
+    {
+      "id": "lodo-mobilenet-sin-moondream-aumento",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin Moondream Staged (Con aumento)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_moondream_staged_aumento.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.66
+      },
+      "youden_threshold": 0.66,
+      "summary": "MobileNet-V3-Large LODO sin Moondream Staged (Con aumento); τ(Esp≥0,95)=0.66, τ(Youden)=0.66."
+    },
+    {
+      "id": "lodo-mobilenet-sin-moondream-base",
+      "mode": "binary",
+      "name": "MobileNet-V3-Large · LODO sin Moondream Staged (Base)",
+      "architecture": "mobilenet_v3_large",
+      "family": "Móvil / Ligera",
+      "checkpoint_key": "state_dict",
+      "weights": "modelos/mobilenet_v3_large_lodo_sin_moondream_staged_base.pth",
+      "classes": [
+        "normal",
+        "glaucoma"
+      ],
+      "protocol": "imagenet-eval",
+      "decision": {
+        "kind": "softmax",
+        "threshold": 0.96
+      },
+      "youden_threshold": 0.58,
+      "summary": "MobileNet-V3-Large LODO sin Moondream Staged (Base); τ(Esp≥0,95)=0.96, τ(Youden)=0.58."
     }
   ]
 }

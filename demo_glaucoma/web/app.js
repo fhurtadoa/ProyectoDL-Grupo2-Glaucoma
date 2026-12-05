@@ -1,12 +1,19 @@
-import { binaryMetrics, compare, confusionMatrix, forTask, labels, ternaryMetrics } from "./comparisons.mjs";
+import { binaryMetrics, compare, confusionMatrix, forTask, labels, ternaryMetrics, withThresholdRule } from "./comparisons.mjs";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll("input[name=mode]")];
+const top3Inputs = [...document.querySelectorAll("input[name=top3-exp]")];
+const sizeInputs = [...document.querySelectorAll("input[name=sample-size]")];
 const modelSelect = $("model");
 const retina = $("retina");
 const viewport = $("image-viewport");
 const state = {
   mode: "binary",
+  top3Exp: "lodo",
+  sampleSize: "quick",
+  evalCohortFilter: "all",
+  thresholdRule: "cons",
+  evaluation: null,
   catalogReady: false,
   scope: null,
   pair: false,
@@ -32,7 +39,7 @@ const state = {
   zoomed: false,
   abortController: null,
 };
-const MAX_ROWS = 100;
+const MAX_ROWS = 12;
 const PAGE_SIZE = 24;
 const percent = new Intl.NumberFormat("es-CO", { style: "percent", maximumFractionDigits: 1 });
 
@@ -62,13 +69,42 @@ function experiment() {
   return state.cohorts.get(state.scope)?.internal ? "exp04" : "exp05-lodo";
 }
 
+function top3GroupsFor(row) {
+  if (state.scope === "local") return [];
+  if (state.top3Exp === "stages") {
+    const g = (state.evaluation?.stages_top3 || [])[0];
+    return g ? [{
+      label: g.label,
+      family: g.family,
+      firstId: g.binary,
+      secondId: g.ternary,
+      firstTitle: "Binario (2→2)",
+      secondTitle: "Trinario (3→2)",
+    }] : [];
+  }
+  const cohort = state.cohorts.get(row?.dataset_id ?? state.scope);
+  const g = (cohort?.lodo_top3 || [])[0];
+  return g ? [{
+    label: g.label,
+    family: g.family,
+    firstId: g.base,
+    secondId: g.aumento,
+    firstTitle: "Base",
+    secondTitle: "Con aumento",
+  }] : [];
+}
+
 function routesFor(row) {
   if (state.scope === "local") return state.localModel ? [state.localModel] : [];
+  if (state.top3Exp === "stages") {
+    const g = (state.evaluation?.stages_top3 || [])[0];
+    return g ? [g.binary, g.ternary] : [];
+  }
   const cohort = state.cohorts.get(row?.dataset_id ?? state.scope);
   if (!cohort) return [];
-  if (experiment() === "exp04") {
-    const { model, binary_comparator: comparator } = cohort.internal;
-    return state.pair ? [comparator, model] : [model];
+  if (cohort.lodo_top3?.length) {
+    const g = cohort.lodo_top3[0];
+    return [g.base, g.aumento];
   }
   const { model, baseline } = cohort.lodo;
   if (state.baseline) return [baseline];
@@ -84,23 +120,28 @@ function eligibility(row) {
   return routes.length > 0 && routes.every(ready);
 }
 
+function applyRule(res, modelId) {
+  return withThresholdRule(res, state.models.get(modelId), state.thresholdRule);
+}
+
 function currentResult(row) {
   if (!row) return null;
-  const results = routesFor(row).map((id) => row.results.get(id));
+  const routes = routesFor(row);
+  const results = routes.map((id) => applyRule(row.results.get(id), id));
   if (results.length < 2) return results[0];
   const [base, candidate] = results;
   const failed = results.find((item) => item?.status === "error");
   if (failed) return failed;
-  if (base?.status === "ok" && candidate?.status === "ok") {
+  if (results.every((item) => item?.status === "ok")) {
     return { status: "ok", mode: "compare", base, candidate };
   }
   return null;
 }
 
 function armTitles() {
-  return experiment() === "exp04"
-    ? ["Entrenado en binario", "Proyección del trinario"]
-    : ["Entrenado sin aumento de escala", "Entrenado con aumento de escala"];
+  return state.top3Exp === "stages"
+    ? ["Binario 2→2 (EfficientNet-V2-S)", "Trinario 3→2 (EfficientNet-V2-S)"]
+    : ["Base (MobileNet-V3-L)", "Con aumento (MobileNet-V3-L)"];
 }
 
 function taskCaption() {
@@ -124,17 +165,15 @@ function showModelStatus() {
   if (state.scope === "lodo") {
     const unavailable = [...new Set(state.rows.filter((row) => !eligibility(row)).map((row) => row.source))];
     const note = unavailable.length ? " Sin pesos para este análisis: " + unavailable.join(", ") + "." : "";
-    const training = state.pair ? "con y sin aumento de escala" : "con aumento de escala";
-    status.textContent = "ConvNeXt-Tiny · " + training + ". Cada cohorte usa su fold LODO. Semilla " + state.lodoSeed + "." + note;
+    status.textContent = "MobileNet-V3-Large (#1 del cribado) · Base vs. Con aumento (LODO, semilla " + state.lodoSeed + ")." + note;
     status.classList.toggle("error", unavailable.length > 0);
     return;
   }
-  const internal = experiment() === "exp04";
   const routes = routesFor();
-  const main = state.models.get(routes.at(-1));
-  const context = internal ? "Exp. 04 · prueba interna" : "Exp. 05 · binaria · semilla " + state.lodoSeed;
   const missing = routes.filter((id) => !ready(id));
-  status.textContent = context + (main ? " · " + modelCaption(main.id) : "")
+  status.textContent = (state.top3Exp === "stages"
+    ? "EfficientNet-V2-S (mejor en estadios) · Moondream (2→2 vs. 3→2, semilla 42)"
+    : "MobileNet-V3-Large (#1 del cribado) · LODO semilla " + state.lodoSeed)
     + (missing.length ? ". Peso no disponible: " + missing.map(modelCaption).join(", ") + "." : "");
   status.classList.toggle("error", missing.length > 0);
 }
@@ -270,10 +309,40 @@ function showCase() {
   const output = $("result-output");
   output.replaceChildren();
   const displayed = forTask(result, state.mode);
-  if (row && state.scope === "lodo") {
-    output.append(node("p", modelCaption(routesFor(row).at(-1)), "model-context"));
+  if (row && state.scope !== "local") {
+    output.append(node("p", state.top3Exp === "stages"
+      ? "EfficientNet-V2-S · Moondream (2→2 vs. 3→2)"
+      : "MobileNet-V3-Large · LODO sin " + row.source, "model-context"));
   }
-  if (result?.status === "ok" && result.mode === "compare") {
+  if (result?.status === "ok" && top3GroupsFor(row).length) {
+    const groups = top3GroupsFor(row);
+    const tbl = node("table", "", "top3-mini-table");
+    const thead = tbl.createTHead().insertRow();
+    for (const h of ["Arquitectura", groups[0].firstTitle, groups[0].secondTitle]) {
+      thead.append(node("th", h));
+    }
+    const tbody = tbl.createTBody();
+    for (const g of groups) {
+      const r1 = applyRule(row.results.get(g.firstId), g.firstId);
+      const r2 = applyRule(row.results.get(g.secondId), g.secondId);
+      const tr = tbody.insertRow();
+      tr.append(node("td", g.label));
+      for (const r of [r1, r2]) {
+        const isTern = r?.scores?.some((s) => s.label === "early" || s.label === "advanced");
+        const proj = isTern ? r?.binary_projection : null;
+        const lbl = proj ? `${labels[r.prediction]} (2c: ${labels[proj.label]})` : labels[r?.prediction] || "—";
+        const pos = r?.decision_summary?.positive_score;
+        tr.append(node("td", pos != null ? `${lbl} · ${percent.format(pos)}` : lbl));
+      }
+    }
+    const diag = result.base?.diagnostics || result.diagnostics;
+    if (diag) {
+      const framingLabel = diag.framing_profile === "campo_amplio" ? "Campo amplio"
+        : diag.framing_profile === "encuadre_lleno" ? "Recorte papilar (100%)" : "Borde parcial";
+      output.append(node("p", `${framingLabel} · Luma mediana: ${diag.luma_median} · Casi negro: ${diag.near_black_pct}%`, "model-context"));
+    }
+    output.append(tbl);
+  } else if (result?.status === "ok" && result.mode === "compare") {
     const wrap = node("div", "", "compare-arms");
     const [baseTitle, candidateTitle] = armTitles();
     wrap.append(
@@ -692,7 +761,127 @@ function buildMatrixNode(titleText, cases, batchSize = null) {
   return wrapper;
 }
 
+function buildMatrixWithTask(titleText, cases, taskMode) {
+  const { classes, counts, total } = confusionMatrix(cases, taskMode);
+  const wrapper = node("div", "", "matrix");
+  const table = node("table");
+  table.append(node("caption", titleText + " · " + total + (total === 1 ? " caso" : " casos")));
+  const header = table.createTHead().insertRow();
+  for (const label of ["Ref.", ...classes.map((key) => labels[key])]) {
+    const cell = node("th", label);
+    cell.scope = "col";
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  classes.forEach((label, rowIndex) => {
+    const row = body.insertRow();
+    const labelCell = node("th", labels[label]);
+    labelCell.scope = "row";
+    row.append(labelCell);
+    counts[rowIndex].forEach((count, columnIndex) => {
+      const tone = count ? (rowIndex === columnIndex ? "hit" : "miss") : "";
+      row.append(node("td", String(count), tone));
+    });
+  });
+  wrapper.append(table);
+  return wrapper;
+}
+
+function renderTop3Evaluation() {
+  const host = $("top3-evaluation");
+  const isTop3 = state.scope !== "local" && state.rows.some((r) => currentResult(r)?.status === "ok");
+  host.hidden = !isTop3;
+  $("dataset-metrics").hidden = isTop3;
+  $("confusion-matrices").parentElement.hidden = isTop3;
+  $("eval-cohort-bar").hidden = true;
+  if (!isTop3) return;
+
+  const evalRows = state.rows;
+
+  const archGroups = state.top3Exp === "stages"
+    ? (state.evaluation?.stages_top3 || []).slice(0, 1).map((g) => ({
+      label: g.label, family: g.family, firstId: g.binary, secondId: g.ternary,
+      firstTitle: "Binario (2→2)", secondTitle: "Trinario (3→2)",
+    }))
+    : (() => {
+      const firstRow = evalRows.find((r) => currentResult(r)?.status === "ok") || state.rows.find((r) => currentResult(r)?.status === "ok");
+      const coh = state.cohorts.get(firstRow?.dataset_id ?? state.scope);
+      return (coh?.lodo_top3 || []).slice(0, 1).map((g) => ({
+        label: g.label, family: g.family, firstId: g.base, secondId: g.aumento,
+        firstTitle: "Base", secondTitle: "Con aumento",
+      }));
+    })();
+
+  const fmtPct = (v) => v == null ? "—" : (v * 100).toFixed(1).replace(".", ",") + " %";
+  const fmtDec = (v) => v == null ? "—" : v.toFixed(3).replace(".", ",");
+
+  const summaryWrap = node("div", "", "table-wrap");
+  const summaryTbl = node("table", "", "metrics-table");
+  const thead = summaryTbl.createTHead().insertRow();
+  for (const h of ["Arquitectura", "Variante", "F1 macro", "AUROC", "Sens.", "Espec.", "TFN", "Δ F1 / Δ AUROC"]) {
+    thead.append(node("th", h));
+  }
+  const tbody = summaryTbl.createTBody();
+  const grid = node("div", "", "top3-arch-grid");
+
+  for (const g of archGroups) {
+    const cases1 = [];
+    const cases2 = [];
+    for (const r of evalRows) {
+      if (!r.reference) continue;
+      let id1 = g.firstId;
+      let id2 = g.secondId;
+      if (state.top3Exp === "lodo" && state.scope === "lodo") {
+        const match = state.cohorts.get(r.dataset_id)?.lodo_top3?.find((x) => x.label === g.label);
+        if (!match) continue;
+        id1 = match.base;
+        id2 = match.aumento;
+      }
+      const res1 = applyRule(r.results.get(id1), id1);
+      const res2 = applyRule(r.results.get(id2), id2);
+      if (res1?.status === "ok" && res2?.status === "ok") {
+        cases1.push({ result: res1, reference: r.reference });
+        cases2.push({ result: res2, reference: r.reference });
+      }
+    }
+    const mode1 = "binary";
+    const mode2 = state.top3Exp === "stages" ? "derived" : "binary";
+    const m1 = binaryMetrics(cases1, mode1);
+    const m2 = binaryMetrics(cases2, mode2);
+    const dF1 = m1.f1Macro != null && m2.f1Macro != null ? ((m2.f1Macro - m1.f1Macro) * 100).toFixed(1) : null;
+    const dAuc = m1.auroc != null && m2.auroc != null ? ((m2.auroc - m1.auroc) * 100).toFixed(1) : null;
+
+    for (const [idxArm, [titleArm, m]] of [[g.firstTitle, m1], [g.secondTitle, m2]].entries()) {
+      const tr = tbody.insertRow();
+      tr.append(
+        node("td", g.label),
+        node("td", titleArm),
+        node("td", fmtDec(m.f1Macro)),
+        node("td", fmtDec(m.auroc)),
+        node("td", fmtPct(m.sensitivity)),
+        node("td", fmtPct(m.specificity)),
+        node("td", fmtPct(m.fnr)),
+        node("td", idxArm === 1 && dF1 != null && dAuc != null ? `${Number(dF1) >= 0 ? "+" : ""}${dF1.replace(".", ",")} / ${Number(dAuc) >= 0 ? "+" : ""}${dAuc.replace(".", ",")} pp` : "—"),
+      );
+    }
+
+    const card = node("article", "", "top3-arch-card");
+    const hdr = node("header");
+    hdr.append(node("h4", g.label), node("span", g.family, "fine"));
+    const matRow = node("div", "", "matrix-row");
+    matRow.append(buildMatrixWithTask(g.firstTitle, cases1, mode1), buildMatrixWithTask(g.secondTitle, cases2, mode2));
+    if (state.top3Exp === "stages" && cases2.some((c) => c.reference.level === "ternary")) {
+      matRow.append(buildMatrixWithTask("Trinario (3×3)", cases2.filter((c) => c.reference.level === "ternary"), "ternary"));
+    }
+    card.append(hdr, matRow);
+    grid.append(card);
+  }
+  summaryWrap.append(summaryTbl);
+  host.replaceChildren(summaryWrap, grid);
+}
+
 function showEvaluation() {
+  renderTop3Evaluation();
   const { groups, included, withoutReference, incompatible } = collectEvaluation();
   const parts = [
     included + " de " + (included + withoutReference + incompatible) + " casos con predicción incluidos",
@@ -716,8 +905,7 @@ function showEvaluation() {
     ? parts.filter(Boolean).slice(0, 3).join(" · ") + "."
     : "Las métricas y matrices aparecen al evaluar imágenes con referencia compatible.";
   $("live-evaluation").hidden = !included;
-  const global = state.scope === "lodo" && included > 0;
-  $("global-confusion").hidden = !global;
+  $("global-confusion").hidden = true;
   if (!included) return;
 
   const metrics = $("dataset-metrics");
@@ -730,12 +918,6 @@ function showEvaluation() {
     return { name, cases, metrics: measures };
   }));
   const baseline = new Map(byArm[0].map(({ name, metrics }) => [name, metrics]));
-  if (global) {
-    $("global-matrices").replaceChildren(...byArm.map((arm, index) => {
-      const title = titles[index] || armTitles()[1];
-      return buildMatrixNode(title, arm.flatMap(({ cases }) => cases), state.rows.length);
-    }));
-  }
   metrics.classList.toggle("single", !state.pair);
   metrics.replaceChildren(...byArm.map((arm, index) =>
     buildMetricsPanel(titles[index], arm, index ? baseline : null)));
@@ -780,29 +962,31 @@ function showControls() {
   const selection = source || (state.scope === "lodo" ? "Lote de cohortes · LODO binario" : "Elegir dataset");
   $("examples-summary").textContent = state.exampleSelection.startsWith("expanded:") ? selection + " · Ampliado" : selection;
 
-  const cohort = state.cohorts.get(state.scope);
-  const canCompare = state.scope === "lodo"
-    ? state.rows.some((item) => {
-      const { model, baseline } = state.cohorts.get(item.dataset_id).lodo;
-      return ready(model) && ready(baseline);
-    })
-    : internal ? state.mode === "derived" && Object.values(cohort.internal).every(ready)
-      : cohort && Object.values(cohort.lodo).every(ready);
-  $("compare-choice").hidden = (!canCompare && !state.pair) || state.baseline;
-  $("compare-default").hidden = internal || $("compare-choice").hidden || state.pair;
-  $("compare-models").disabled = busy;
-  $("compare-models").checked = state.pair;
-  $("compare-label").textContent = internal ? "Comparar con el entrenado en binario" : "Comparar con y sin aumento de escala";
-  $("use-baseline").hidden = !cohort || internal || ready(cohort.lodo.model) || !ready(cohort.lodo.baseline) || state.baseline;
-  $("use-baseline").disabled = busy;
+  $("top3-exp-choice").hidden = local;
+  for (const input of top3Inputs) {
+    input.disabled = busy || local;
+    input.checked = input.value === state.top3Exp;
+  }
+  $("size-choice").hidden = true;
+  state.sampleSize = "quick";
+  for (const input of sizeInputs) {
+    input.disabled = busy || local || (input.value === "full" && !state.expandedExamples.length);
+    input.checked = input.value === state.sampleSize;
+  }
+  $("quick-size").textContent = state.top3Exp === "stages" ? "Muestra rápida (6)" : "Muestra rápida (24)";
+  $("full-size").textContent = state.top3Exp === "stages" ? "Test completo (95)" : "Dataset completo (1.445)";
+  $("task-choice").hidden = true;
+  $("compare-choice").hidden = true;
+  $("compare-default").hidden = local;
+  $("use-baseline").hidden = true;
 
   const run = $("run");
   run.hidden = state.running;
   run.disabled = busy || !available.length;
   if (!available.length) run.textContent = "Ejecutar análisis";
-  else if (state.pair) {
-    const action = !pending ? "Repetir comparación" :
-      pending === available.length ? "Ejecutar comparación" : "Completar comparación";
+  else if (!local) {
+    const action = !pending ? "Repetir análisis" :
+      pending === available.length ? "Ejecutar análisis" : "Completar análisis";
     run.textContent = action + " (" + (pending || available.length) + ")";
   } else if (available.length === 1) run.textContent = pending ? "Evaluar imagen" : "Reevaluar imagen";
   else if (pending === available.length) run.textContent = "Ejecutar lote (" + available.length + ")";
@@ -884,9 +1068,12 @@ function setScope(scope, rows, active = rows[0]?.id) {
   state.scope = scope;
   state.rows = rows;
   state.active = active ?? null;
-  state.pair = false;
+  state.pair = scope !== "local";
   state.baseline = false;
-  state.mode = state.cohorts.get(scope)?.internal ? "ternary" : "binary";
+  if (scope !== "local") {
+    state.top3Exp = scope === "moondream" ? "stages" : "lodo";
+  }
+  state.mode = state.top3Exp === "stages" && scope !== "local" ? "derived" : "binary";
   if (scope === "local") state.mode = state.models.get(state.localModel)?.mode ?? "binary";
   resetViewFeedback();
   $("csv-help").open = false;
@@ -983,20 +1170,37 @@ async function runRows(targetRows, trigger) {
   showSummary();
   let lastMetricsUpdate = -Infinity;
   try {
-    for (const row of targetRows) {
-      if (controller.signal.aborted) break;
-      state.processing = row;
-      showRunRow(row);
-      const results = await evaluateRow(row, controller.signal);
-      if (controller.signal.aborted) break;
-      for (const [id, result] of results) row.results.set(id, result);
-      state.processing = null;
-      state.progress.done++;
-      showRunRow(row);
-      showSummary();
-      if (performance.now() - lastMetricsUpdate >= 500) {
-        showEvaluation();
-        lastMetricsUpdate = performance.now();
+    if (targetRows.length > 1 && targetRows.every((r) => !r.file && r.id)) {
+      const items = targetRows.map((r) => ({ example_id: r.id, model_ids: routesFor(r) }));
+      const response = await fetch("/api/predict_batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+        signal: controller.signal,
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message || "Error en lote");
+      const byEx = new Map(targetRows.map((r) => [r.id, r]));
+      for (const item of payload.results) {
+        byEx.get(item.example_id)?.results.set(item.model_id, item.result);
+      }
+      state.progress.done = targetRows.length;
+    } else {
+      for (const row of targetRows) {
+        if (controller.signal.aborted) break;
+        state.processing = row;
+        showRunRow(row);
+        const results = await evaluateRow(row, controller.signal);
+        if (controller.signal.aborted) break;
+        for (const [id, result] of results) row.results.set(id, result);
+        state.processing = null;
+        state.progress.done++;
+        showRunRow(row);
+        showSummary();
+        if (performance.now() - lastMetricsUpdate >= 500) {
+          showEvaluation();
+          lastMetricsUpdate = performance.now();
+        }
       }
     }
   } finally {
@@ -1322,12 +1526,62 @@ $("csv-file").addEventListener("change", (event) => {
   event.target.value = "";
 });
 
+function loadDefaultDatasetForExp() {
+  state.evalCohortFilter = "all";
+  for (const b of document.querySelectorAll(".cohort-pill")) {
+    b.setAttribute("aria-pressed", String(b.dataset.cohort === "all"));
+  }
+  const full = state.sampleSize === "full" && state.expandedExamples.length > 0;
+  if (state.top3Exp === "stages") {
+    loadExamples("moondream", full ? ["moondream"] : null);
+  } else {
+    const allIds = [...state.cohorts.keys()];
+    loadExamples("lodo", full ? allIds : null);
+  }
+}
+
+for (const input of top3Inputs) {
+  input.addEventListener("change", () => {
+    state.top3Exp = input.value;
+    state.mode = state.top3Exp === "stages" ? "derived" : "binary";
+    loadDefaultDatasetForExp();
+  });
+}
+for (const input of sizeInputs) {
+  input.addEventListener("change", () => {
+    state.sampleSize = input.value;
+    loadDefaultDatasetForExp();
+  });
+}
+$("threshold-bar").addEventListener("click", (event) => {
+  const thBtn = event.target.closest(".threshold-pill");
+  if (thBtn) {
+    state.thresholdRule = thBtn.dataset.rule;
+    for (const b of document.querySelectorAll(".threshold-pill")) {
+      b.setAttribute("aria-pressed", String(b === thBtn));
+    }
+    showCase();
+    showTable();
+    showEvaluation();
+    return;
+  }
+  const cohBtn = event.target.closest(".cohort-pill");
+  if (cohBtn) {
+    state.evalCohortFilter = cohBtn.dataset.cohort;
+    for (const b of document.querySelectorAll(".cohort-pill")) {
+      b.setAttribute("aria-pressed", String(b === cohBtn));
+    }
+    showEvaluation();
+  }
+});
+
 async function init() {
   render();
   try {
     const response = await fetch("/api/catalog");
     if (!response.ok) throw new Error("Catálogo no disponible");
     const { models, evaluation, examples, expanded_examples: expanded = [], example_issues: issues } = await response.json();
+    state.evaluation = evaluation;
     state.models = new Map(models.map((model) => [model.id, model]));
     state.cohorts = new Map(evaluation.cohorts.map((entry) => [entry.id, entry]));
     state.lodoSeed = evaluation.lodo_seed;
@@ -1341,14 +1595,14 @@ async function init() {
     for (const id of evaluation.local_models) {
       const model = state.models.get(id);
       if (!model) continue;
-      const name = model.mode === "ternary" ? "Trinario · Exp. 04 Moondream" : "Binario · Exp. 04 Moondream";
-      const option = new Option(name + (ready(id) ? "" : " · No disponible"), id);
+      const option = new Option(model.name + (ready(id) ? "" : " · No disponible"), id);
       option.disabled = !ready(id);
       modelSelect.add(option);
     }
     populateExampleDatasets();
     populateExpandedChoices();
     state.catalogReady = true;
+    loadDefaultDatasetForExp();
   } catch {
     $("model-status").textContent = "No se pudo cargar el catálogo de evaluación.";
     $("model-status").classList.add("error");

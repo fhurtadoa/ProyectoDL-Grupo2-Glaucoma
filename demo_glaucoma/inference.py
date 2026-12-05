@@ -44,11 +44,33 @@ def convnext_tiny(outputs):
     return model
 
 
-ADAPTERS = {"resnet18": resnet18, "convnext_tiny": convnext_tiny}
+def mobilenet_v3_large(outputs):
+    model = models.mobilenet_v3_large(weights=None)
+    model.classifier[3] = nn.Linear(model.classifier[3].in_features, outputs)
+    return model
+
+
+def efficientnet_v2_s(outputs):
+    model = models.efficientnet_v2_s(weights=None)
+    model.classifier[1] = nn.Linear(model.classifier[1].in_features, outputs)
+    return model
+
+
+ADAPTERS = {
+    "resnet18": resnet18,
+    "convnext_tiny": convnext_tiny,
+    "mobilenet_v3_large": mobilenet_v3_large,
+    "efficientnet_v2_s": efficientnet_v2_s,
+}
 
 
 def analyze_image(image):
-    arr = np.asarray(image)
+    orig_w, orig_h = image.width, image.height
+    work = image
+    if max(orig_w, orig_h) > 256:
+        work = image.copy()
+        work.thumbnail((256, 256), Image.Resampling.BILINEAR)
+    arr = np.asarray(work)
     r, g, b = [round(float(x), 1) for x in arr.mean(axis=(0, 1))]
     luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
     near_black_pct = round(float(100.0 * (arr.max(axis=2) <= 10).mean()), 1)
@@ -60,8 +82,8 @@ def analyze_image(image):
         else ("campo_amplio" if near_black_pct >= 12.0 else "borde_parcial")
     )
     return {
-        "width": image.width,
-        "height": image.height,
+        "width": orig_w,
+        "height": orig_h,
         "mean_rgb": [r, g, b],
         "luma_median": round(float(np.median(luma)), 1),
         "near_black_pct": near_black_pct,
@@ -187,7 +209,10 @@ class Engine:
                 self.models.pop(model_id, None)
                 self.catalog[model_id].update(status="invalid", message="Identificador de modelo duplicado.")
                 continue
-            entry = {key: spec.get(key) for key in ("id", "mode", "name", "classes", "decision", "summary")}
+            entry = {
+                key: spec.get(key)
+                for key in ("id", "mode", "name", "architecture", "family", "classes", "decision", "youden_threshold", "summary")
+            }
             self.catalog[model_id] = entry
             try:
                 weights = repository_path(spec["weights"])
@@ -222,10 +247,11 @@ class Engine:
                 entry.update(status="invalid", message="Checkpoint o configuración incompatible. Revisa la terminal.")
 
     @torch.inference_mode()
-    def predict(self, model_id, image):
+    def predict(self, model_id, image, diagnostics=None, prepared_inputs=None):
         model, transform, spec = self.models[model_id]
-        diagnostics = analyze_image(image)
-        inputs = transform(image).unsqueeze(0)
+        if diagnostics is None:
+            diagnostics = analyze_image(image)
+        inputs = prepared_inputs if prepared_inputs is not None else transform(image).unsqueeze(0)
         with self.lock:
             result = forward(model, inputs, self.device, spec)
         result["diagnostics"] = diagnostics

@@ -120,3 +120,32 @@ export function ternaryMetrics(cases) {
     f1Macro: f1 ? f1.reduce((sum, value) => sum + value, 0) / f1.length : null,
   };
 }
+
+export function withThresholdRule(result, modelSpec, rule = "cons") {
+  if (!result || result.status !== "ok" || rule === "cons") return result;
+  const tau = rule === "half"
+    ? 0.5
+    : (modelSpec?.youden_threshold ?? result.decision_summary?.threshold);
+  if (tau == null) return result;
+  const pos = result.decision_summary?.positive_score;
+  if (!Number.isFinite(pos)) return result;
+  const isTernary = result.scores?.some(({ label }) => label === "early" || label === "advanced");
+  if (!isTernary) {
+    const pred = pos >= tau ? "glaucoma" : "normal";
+    return {
+      ...result,
+      prediction: pred,
+      decision_summary: { ...result.decision_summary, threshold: tau, margin: pos - tau },
+    };
+  }
+  const earlyScore = result.scores.find((s) => s.label === "early")?.score ?? 0;
+  const advScore = result.scores.find((s) => s.label === "advanced")?.score ?? 0;
+  const projLabel = pos >= tau ? "glaucoma" : "normal";
+  const pred3 = pos >= tau ? (earlyScore >= advScore ? "early" : "advanced") : "normal";
+  return {
+    ...result,
+    prediction: pred3,
+    binary_projection: { label: projLabel, score: pos, threshold: tau },
+    decision_summary: { ...result.decision_summary, threshold: tau, margin: pos - tau },
+  };
+}

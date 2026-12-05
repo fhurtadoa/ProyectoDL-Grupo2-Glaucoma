@@ -1,11 +1,11 @@
-id,Arquitectura,Familia,Params_M,Lat_b1_ms,Lat_b16_ms,Mejor_epoca,Tiempo_s,AUROC_Moondream,F1_Moondream,Espec_Moondream,AUROC_ACRIMA,AUROC_RIM_ONE,AUROC_EyePACS,AUROC_externo_prom,Puntuacion_compuesta
-resnet18,ResNet-18,Residual,11.18,3.33,6.65,6,40.8,0.945,0.8733,0.7959,0.7848,0.6877,0.4685,0.647,0.8319
-mobilenet_v3_large,MobileNet-V3-Large,Móvil / Ligera,4.2,4.0,5.93,4,47.3,0.9195,0.8395,0.6939,0.7748,0.6847,0.5726,0.6774,0.8232
-convnext_tiny,ConvNeXt-Tiny,Convolucional Post-ViT,27.82,7.33,23.32,5,54.8,0.9315,0.8293,0.6939,0.7605,0.7603,0.6025,0.7078,0.818
-densenet121,DenseNet-121,Conexiones densas,6.96,9.26,24.51,15,122.9,0.9525,0.8518,0.7551,0.7419,0.7686,0.4802,0.6636,0.8039
-efficientnet_v2_s,EfficientNet-V2-S,Escalado compuesto,20.18,10.94,18.86,8,127.9,0.9339,0.8418,0.7755,0.7203,0.7844,0.5049,0.6699,0.7885
-resnet50,ResNet-50,Residual,23.51,9.03,21.67,4,54.6,0.9122,0.8418,0.7755,0.7496,0.6303,0.5332,0.6377,0.78
-efficientnet_b0,EfficientNet-B0,Escalado compuesto,4.01,5.21,9.38,5,64.6,0.9281,0.8415,0.7551,0.4843,0.6819,0.5051,0.5571,0.7779
-resnext50_32x4d,ResNeXt-50 (32x4d),Residual,22.98,5.12,29.65,1,28.1,0.9037,0.7866,0.6531,0.6094,0.6753,0.5405,0.6084,0.7769
-swin_t,Swin-T,Vision Transformer,27.52,16.9,30.89,6,90.2,0.9277,0.8182,0.6735,0.675,0.807,0.5976,0.6932,0.7575
-vit_b_16,ViT-B/16,Vision Transformer,85.8,21.8,73.51,4,69.9,0.8913,0.7855,0.6327,0.8219,0.6857,0.5525,0.6867,0.7094
+id,Arquitectura,Familia,Params_M,Lat_b1_ms,Lat_b16_ms,Mejor_epoca,Tiempo_s,tau_Youden,AUROC_Moondream,F1_Moondream,Espec_Moondream,TFN_Moondream_05,TFN_Moondream_Youden,AUROC_ACRIMA,AUROC_RIM_ONE,AUROC_EyePACS,AUROC_externo_prom,TFN_externo_05,TFN_externo_Youden,Score_1_3,Score_seleccion
+convnext_tiny,ConvNeXt-Tiny,Convolucional Post-ViT,27.82,7.53,23.72,5,71.5,0.884,0.9315,0.8293,0.6939,0.0217,0.0652,0.7605,0.7603,0.6025,0.7078,0.2875,0.3592,0.76,0.8312
+swin_t,Swin-T,Vision Transformer,27.52,9.22,31.11,6,91.8,0.582,0.9277,0.8182,0.6735,0.0217,0.0217,0.675,0.807,0.5976,0.6932,0.1579,0.1879,0.811,0.8272
+densenet121,DenseNet-121,Conexiones densas,6.96,11.92,22.77,15,115.4,0.852,0.9525,0.8518,0.7551,0.0435,0.1087,0.7419,0.7686,0.4802,0.6636,0.3738,0.4827,0.7111,0.8164
+mobilenet_v3_large,MobileNet-V3-Large,Móvil / Ligera,4.2,4.73,6.06,4,48.2,0.586,0.9195,0.8395,0.6939,0.0,0.0217,0.7748,0.6847,0.5726,0.6774,0.1787,0.2078,0.7964,0.8164
+efficientnet_v2_s,EfficientNet-V2-S,Escalado compuesto,20.18,12.54,17.76,8,121.9,0.512,0.9339,0.8418,0.7755,0.087,0.087,0.7203,0.7844,0.5049,0.6699,0.282,0.2866,0.7724,0.813
+resnet50,ResNet-50,Residual,23.51,4.31,22.7,4,39.8,0.848,0.9122,0.8418,0.7755,0.087,0.1522,0.7496,0.6303,0.5332,0.6377,0.3813,0.493,0.6856,0.7822
+vit_b_16,ViT-B/16,Vision Transformer,85.8,5.56,60.0,5,59.1,0.748,0.8381,0.7075,0.5306,0.087,0.1739,0.8704,0.6522,0.5763,0.6996,0.2169,0.3117,0.742,0.7746
+resnext50_32x4d,ResNeXt-50 (32x4d),Residual,22.98,4.62,28.99,1,26.8,0.502,0.9037,0.7866,0.6531,0.0652,0.0652,0.6094,0.6753,0.5405,0.6084,0.0643,0.0643,0.8159,0.7739
+resnet18,ResNet-18,Residual,11.18,1.74,6.07,3,23.3,0.581,0.8957,0.8622,0.7551,0.0217,0.0652,0.643,0.6979,0.4965,0.6124,0.3936,0.4414,0.6889,0.7721
+efficientnet_b0,EfficientNet-B0,Escalado compuesto,4.01,6.49,10.1,5,65.1,0.38,0.9281,0.8415,0.7551,0.0652,0.0217,0.4843,0.6819,0.5051,0.5571,0.1868,0.0757,0.8032,0.7662

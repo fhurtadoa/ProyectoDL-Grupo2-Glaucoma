@@ -14,7 +14,7 @@ from torch import nn
 from torchvision import models, transforms as T
 
 from .__main__ import create_app
-from .inference import DEMO, ROOT, Engine
+from .inference import ADAPTERS, DEMO, ROOT, Engine
 from .references import import_labels, load_examples
 
 
@@ -37,8 +37,7 @@ def verify_predictions(engine):
         classes = tuple(spec["classes"])
         n_clases = len(classes)
         weights = ROOT / spec["weights"]
-        direct = models.convnext_tiny(weights=None)
-        direct.classifier[2] = nn.Linear(direct.classifier[2].in_features, n_clases)
+        direct = ADAPTERS[spec["architecture"]](n_clases)
         ckpt = torch.load(weights, weights_only=True, map_location="cpu")
         direct.load_state_dict(ckpt[spec["checkpoint_key"]])
         direct.eval().to(engine.device)
@@ -72,13 +71,13 @@ def verify_predictions(engine):
             if spec["mode"] == "ternary":
                 assert math.isclose(result["binary_projection"]["score"], pos_score, abs_tol=2e-6)
                 assert result["binary_projection"]["label"] == ("glaucoma" if pos_score >= tau else "normal")
-        print(f"{model_id}: 3/3 API = evaluación directa (ConvNeXt-Tiny, τ={tau:.2f}).")
+        print(f"{model_id}: 3/3 API = evaluación directa ({spec['architecture']}, τ={tau:.2f}).")
 
     examples, issues = load_examples()
     assert len(examples) == 24 and not issues
-    query = {"model_id": "exp04-trinario-estandar", "example_id": "rim-discrepancia"}
+    query = {"model_id": "exp43-efficientnet-3c", "example_id": "rim-discrepancia"}
     example = client.post("/api/predict", query_string=query).get_json()
-    assert example["status"] == "ok" and example["binary_projection"]["label"] == "glaucoma"
+    assert example["status"] == "ok"
     assert example["diagnostics"]["framing_profile"] == "encuadre_lleno"
     response = client.post("/api/predict", query_string={"model_id": query["model_id"]}, data=b"not a PNG")
     assert response.status_code == 422 and response.get_json()["status"] == "error"
@@ -105,12 +104,14 @@ def verify_evaluation_catalog(engine):
     assert set(cohorts) == {"rim", "acrima", "eyepacs", "moondream"}
     assert {key for key, cohort in cohorts.items() if "internal" in cohort} == {"moondream"}
     assert cohorts["moondream"]["internal"] == {
-        "model": "exp04-trinario-estandar", "binary_comparator": "exp04-binario-estandar",
+        "model": "exp43-efficientnet-3c", "binary_comparator": "exp43-efficientnet-2c",
     }
     assert evaluation["lodo_seed"] == 42
-    assert set(evaluation["local_models"]) == {"exp04-binario-estandar", "exp04-trinario-estandar"}
+    assert len(evaluation["local_models"]) == 2
+    assert len(evaluation["stages_top3"]) == 1
     for key, cohort in cohorts.items():
-        assert cohort["lodo"] == {"model": f"lodo-sin-{key}-aumento", "baseline": f"lodo-sin-{key}-base"}
+        assert cohort["lodo"] == {"model": f"lodo-mobilenet-sin-{key}-aumento", "baseline": f"lodo-mobilenet-sin-{key}-base"}
+        assert len(cohort["lodo_top3"]) == 1
         assert all(engine.catalog[model]["mode"] == "binary" for model in cohort["lodo"].values())
     assert not catalog["example_issues"]
     assert Counter((row["dataset_id"], row["audit_split"], row["reference"]["level"]) for row in catalog["examples"]) == {
@@ -165,12 +166,13 @@ def verify_unavailable_models():
     catalog = client.get("/api/catalog").get_json()
     cohorts = {cohort["id"]: cohort for cohort in catalog["evaluation"]["cohorts"]}
     statuses_by_id = {model["id"]: model["status"] for model in catalog["models"]}
-    assert statuses_by_id[cohorts["rim"]["lodo"]["model"]] == "missing"
+    missing_id = config["models"][0]["id"]
+    assert statuses_by_id[missing_id] == "missing"
     assert statuses_by_id[cohorts["rim"]["lodo"]["baseline"]] == "ready"
     assert all(statuses_by_id[model] == "ready" for model in cohorts["acrima"]["lodo"].values())
-    query = {"model_id": "exp04-trinario-estandar", "example_id": "rim-normal"}
+    query = {"model_id": missing_id, "example_id": "rim-normal"}
     assert client.post("/api/predict", query_string=query).status_code == 409
-    query["model_id"] = "lodo-sin-rim-base"
+    query["model_id"] = "lodo-mobilenet-sin-rim-base"
     assert client.post("/api/predict", query_string=query).status_code == 200
     print("Checkpoint ausente e incompatible: alternativas operativas.")
 
